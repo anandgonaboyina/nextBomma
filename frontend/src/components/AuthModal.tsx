@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react';
 import { GoogleLogin } from '@react-oauth/google';
 
-const API = process.env.NEXT_PUBLIC_API_URL;
+const API = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000').replace(/\/$/, '');
 
 export interface AuthUser {
   id: string;
@@ -109,8 +109,8 @@ export default function AuthModal({
     setRegStep('email');
     setLoginOtpSent(false);
     setError('');
-    setInfo(promptMessage || '');
-  }, [initialMode, promptMessage, isOpen]);
+    setInfo('');
+  }, [initialMode, isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -190,7 +190,7 @@ export default function AuthModal({
     setInfo('');
     setLoading(true);
     try {
-      const res = await fetch(`${API}/api/users/send-otp`, {
+      const res = await fetch(`${API}/api/users/otp/send`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email }),
@@ -212,7 +212,7 @@ export default function AuthModal({
     setError('');
     setLoading(true);
     try {
-      const res = await fetch(`${API}/api/users/verify-otp`, {
+      const res = await fetch(`${API}/api/users/otp/verify`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, otp }),
@@ -223,7 +223,7 @@ export default function AuthModal({
       if (data.needsSetup) {
         setTab('register');
         setAuthSource('email');
-        setSetupToken(data.setupToken);
+        setSetupToken(data.verificationToken || data.setupToken);
         setRegStep('details');
         setPassword('');
         setConfirmPassword('');
@@ -278,7 +278,7 @@ export default function AuthModal({
     setInfo('');
     setLoading(true);
     try {
-      const res = await fetch(`${API}/api/users/register/send-otp`, {
+      const res = await fetch(`${API}/api/users/otp/send`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email }),
@@ -301,14 +301,14 @@ export default function AuthModal({
     setError('');
     setLoading(true);
     try {
-      const res = await fetch(`${API}/api/users/register/verify-otp`, {
+      const res = await fetch(`${API}/api/users/otp/verify`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, otp }),
       });
       const data = await res.json();
       if (!res.ok) return setError(data.message || 'Invalid OTP');
-      setSetupToken(data.setupToken);
+      setSetupToken(data.verificationToken || data.setupToken);
       setRegStep('details');
       setInfo('Email verified! Choose a unique username and password.');
     } catch {
@@ -326,11 +326,11 @@ export default function AuthModal({
 
     setLoading(true);
     const endpoint =
-      authSource === 'google' ? '/api/users/google/complete' : '/api/users/register';
+      authSource === 'google' ? '/api/users/google/complete' : '/api/users/otp/complete';
     const payload =
       authSource === 'google'
         ? { idToken: setupToken, username, password }
-        : { setupToken, username, password };
+        : { verificationToken: setupToken, username, password };
 
     try {
       const res = await fetch(`${API}${endpoint}`, {
@@ -351,381 +351,396 @@ export default function AuthModal({
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-md p-4 overflow-y-auto"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="nb-modal relative w-full max-w-md bg-white border border-gray-200 shadow-xl rounded-2xl p-6 sm:p-7 space-y-5 my-8"
+        className="w-full max-w-md flex flex-col items-center gap-3.5 my-auto"
       >
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close modal"
-          className="absolute top-4 right-4 text-gray-400 hover:text-gray-700 p-1 rounded-lg hover:bg-gray-100"
-        >
-          ✕
-        </button>
-
-        {regStep !== 'details' && (
-          <div className="grid grid-cols-2 bg-gray-100 p-1 rounded-xl text-sm mr-6">
-            <button
-              type="button"
-              onClick={() => {
-                setTab('login');
-                setError('');
-                setInfo('');
-              }}
-              className={`py-2 rounded-lg font-semibold transition ${
-                tab === 'login' ? 'bg-white text-gray-900 shadow-xs' : 'text-gray-500'
-              }`}
-            >
-              Sign In
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setTab('register');
-                setRegStep('email');
-                setError('');
-                setInfo('');
-              }}
-              className={`py-2 rounded-lg font-semibold transition ${
-                tab === 'register' ? 'bg-white text-gray-900 shadow-xs' : 'text-gray-500'
-              }`}
-            >
-              Create Account
-            </button>
-          </div>
-        )}
-
-        {tab === 'register' && (
-          <div className="flex items-center justify-between text-xs font-medium text-gray-400 pt-1">
-            <span className={regStep === 'email' ? 'text-blue-600 font-semibold' : 'text-green-600'}>
-              {authSource === 'google' ? '1. Google Verified' : '1. Email'}
-            </span>
-            {authSource === 'email' && (
-              <>
-                <span>→</span>
-                <span
-                  className={
-                    regStep === 'otp'
-                      ? 'text-blue-600 font-semibold'
-                      : regStep === 'details'
-                        ? 'text-green-600'
-                        : ''
-                  }
-                >
-                  2. Verify OTP
-                </span>
-              </>
-            )}
-            <span>→</span>
-            <span className={regStep === 'details' ? 'text-blue-600 font-semibold' : ''}>
-              {authSource === 'google' ? '2. Username & Password' : '3. Username & Password'}
-            </span>
-          </div>
-        )}
-
-        <div>
-          <h2 className="text-xl font-bold text-gray-900">
-            {tab === 'login'
-              ? 'Welcome Back'
-              : regStep === 'details'
-                ? 'Set Username & Password'
-                : 'Join Media Watchlist'}
+        {/* External Bigger Callout Header Outside the Bordered Modal Container */}
+        <div className="text-center px-2 space-y-1">
+          <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white drop-shadow-[0_2px_12px_rgba(0,0,0,0.65)]">
+            Sign in to save your watchlist
           </h2>
-          <p className="text-xs text-gray-500 mt-1">
-            {tab === 'login'
-              ? 'Sign in to save movies, rate titles, and publish your lists.'
-              : 'Create a free account to curate your personal watchlist.'}
-          </p>
+          {promptMessage && (
+            <p className="text-xs sm:text-sm font-medium text-white/80 drop-shadow">
+              {promptMessage}
+            </p>
+          )}
         </div>
 
-        {error && (
-          <div className="bg-red-50 border border-red-200 text-red-600 text-xs p-3 rounded-lg">
-            {error}
-          </div>
-        )}
-        {info && (
-          <div className="bg-blue-50 border border-blue-200 text-blue-700 text-xs p-3 rounded-lg">
-            {info}
-          </div>
-        )}
+        {/* Bordered Auth Modal Container */}
+        <div className="nb-modal relative w-full bg-white border border-gray-200 shadow-2xl rounded-2xl p-6 sm:p-7 space-y-5">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close modal"
+            className="absolute top-4 right-4 w-8 h-8 rounded-full flex items-center justify-center text-gray-400 hover:text-gray-700 hover:bg-gray-100 transition cursor-pointer"
+          >
+            ✕
+          </button>
 
-        {/* Single shared GoogleLogin instance prevents duplicate GSI initialization */}
-        {showGoogleSection && (
-          <>
-            <div className="flex justify-center">
-              <GoogleLogin
-                theme="outline"
-                onSuccess={handleGoogleSuccess}
-                onError={() => setError('Google authentication popup failed')}
-              />
-            </div>
-
-            <div className="relative flex items-center justify-center">
-              <div className="border-t border-gray-200 w-full" />
-              <span className="bg-white px-3 text-[11px] text-gray-400 uppercase">or</span>
-              <div className="border-t border-gray-200 w-full" />
-            </div>
-          </>
-        )}
-
-        {tab === 'login' && (
-          <>
-            <div className="flex gap-4 text-xs border-b border-gray-200 pb-2">
+          {regStep !== 'details' && (
+            <div className="grid grid-cols-2 bg-gray-100 p-1 rounded-xl text-sm mr-8">
               <button
                 type="button"
                 onClick={() => {
-                  setLoginMethod('password');
+                  setTab('login');
                   setError('');
+                  setInfo('');
                 }}
-                className={`font-semibold pb-1 ${
-                  loginMethod === 'password'
-                    ? 'text-blue-600 border-b-2 border-blue-600'
-                    : 'text-gray-500'
+                className={`py-2 rounded-lg font-semibold transition cursor-pointer ${
+                  tab === 'login' ? 'bg-white text-gray-900 shadow-xs' : 'text-gray-500'
                 }`}
               >
-                With Password
+                Sign In
               </button>
               <button
                 type="button"
                 onClick={() => {
-                  setLoginMethod('otp');
-                  setLoginOtpSent(false);
+                  setTab('register');
+                  setRegStep('email');
                   setError('');
+                  setInfo('');
                 }}
-                className={`font-semibold pb-1 ${
-                  loginMethod === 'otp'
-                    ? 'text-blue-600 border-b-2 border-blue-600'
-                    : 'text-gray-500'
+                className={`py-2 rounded-lg font-semibold transition cursor-pointer ${
+                  tab === 'register' ? 'bg-white text-gray-900 shadow-xs' : 'text-gray-500'
                 }`}
               >
-                With Email OTP
+                Create Account
               </button>
             </div>
+          )}
 
-            {loginMethod === 'password' ? (
-              <form onSubmit={handlePasswordLogin} className="space-y-3.5">
-                <div>
-                  <label className="block text-xs font-medium text-gray-700 mb-1">Email</label>
-                  <input
-                    type="email"
-                    required
-                    autoComplete="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@example.com"
-                    className="w-full bg-white border border-gray-300 text-gray-900 rounded-lg px-3.5 py-2 text-sm focus:outline-none focus:border-blue-600"
+          {tab === 'register' && (
+            <div className="flex items-center justify-between text-xs font-medium text-gray-400 pt-1">
+              <span className={regStep === 'email' ? 'text-blue-600 font-semibold' : 'text-green-600'}>
+                {authSource === 'google' ? '1. Google Verified' : '1. Email'}
+              </span>
+              {authSource === 'email' && (
+                <>
+                  <span>→</span>
+                  <span
+                    className={
+                      regStep === 'otp'
+                        ? 'text-blue-600 font-semibold'
+                        : regStep === 'details'
+                          ? 'text-green-600'
+                          : ''
+                    }
+                  >
+                    2. Verify OTP
+                  </span>
+                </>
+              )}
+              <span>→</span>
+              <span className={regStep === 'details' ? 'text-blue-600 font-semibold' : ''}>
+                {authSource === 'google' ? '2. Username & Password' : '3. Username & Password'}
+              </span>
+            </div>
+          )}
+
+          <div>
+            <h3 className="text-lg font-bold text-gray-900">
+              {tab === 'login'
+                ? 'Welcome Back'
+                : regStep === 'details'
+                  ? 'Set Username & Password'
+                  : 'Join NextBomma'}
+            </h3>
+            <p className="text-xs text-gray-500 mt-0.5">
+              {tab === 'login'
+                ? 'Rate movies, anime & series, and publish your taste lists.'
+                : 'Create a free account to curate your personal watchlist.'}
+            </p>
+          </div>
+
+          {error && (
+            <div className="bg-red-50 border border-red-200 text-red-600 text-xs p-3 rounded-lg">
+              {error}
+            </div>
+          )}
+          {info && (
+            <div className="bg-blue-50 border border-blue-200 text-blue-700 text-xs p-3 rounded-lg">
+              {info}
+            </div>
+          )}
+
+          {/* Single shared GoogleLogin instance prevents duplicate GSI initialization */}
+          {showGoogleSection && (
+            <>
+              <div className="flex justify-center">
+                <GoogleLogin
+                  theme="outline"
+                  onSuccess={handleGoogleSuccess}
+                  onError={() => setError('Google authentication popup failed')}
+                />
+              </div>
+
+              <div className="relative flex items-center justify-center">
+                <div className="border-t border-gray-200 w-full" />
+                <span className="bg-white px-3 text-[11px] text-gray-400 uppercase">or</span>
+                <div className="border-t border-gray-200 w-full" />
+              </div>
+            </>
+          )}
+
+          {tab === 'login' && (
+            <>
+              <div className="flex gap-4 text-xs border-b border-gray-200 pb-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLoginMethod('password');
+                    setError('');
+                  }}
+                  className={`font-semibold pb-1 cursor-pointer ${
+                    loginMethod === 'password'
+                      ? 'text-blue-600 border-b-2 border-blue-600'
+                      : 'text-gray-500'
+                  }`}
+                >
+                  With Password
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLoginMethod('otp');
+                    setLoginOtpSent(false);
+                    setError('');
+                  }}
+                  className={`font-semibold pb-1 cursor-pointer ${
+                    loginMethod === 'otp'
+                      ? 'text-blue-600 border-b-2 border-blue-600'
+                      : 'text-gray-500'
+                  }`}
+                >
+                  With Email OTP
+                </button>
+              </div>
+
+              {loginMethod === 'password' ? (
+                <form onSubmit={handlePasswordLogin} className="space-y-3.5">
+                  <div>
+                    <label className="block text-xs font-medium text-gray-700 mb-1">Email</label>
+                    <input
+                      type="email"
+                      required
+                      autoComplete="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="you@example.com"
+                      className="w-full bg-white border border-gray-300 text-gray-900 rounded-lg px-3.5 py-2 text-sm focus:outline-none focus:border-blue-600"
+                    />
+                  </div>
+                  <PasswordField
+                    label="Password"
+                    autoComplete="current-password"
+                    value={password}
+                    onChange={setPassword}
+                    show={showPassword}
+                    onToggleShow={() => setShowPassword((prev) => !prev)}
                   />
-                </div>
+                  <button
+                    type="submit"
+                    disabled={loading}
+                    className="w-full bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 font-semibold py-2.5 rounded-lg text-sm transition cursor-pointer"
+                  >
+                    {loading ? 'Signing in...' : 'Sign In'}
+                  </button>
+                </form>
+              ) : !loginOtpSent ? (
+                <form onSubmit={handleSendLoginOtp} className="space-y-3.5">
+                  <div>
+                    <label className="block text-xs font-medium text-gray-700 mb-1">Email</label>
+                    <input
+                      type="email"
+                      required
+                      autoComplete="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="you@example.com"
+                      className="w-full bg-white border border-gray-300 text-gray-900 rounded-lg px-3.5 py-2 text-sm focus:outline-none focus:border-blue-600"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={loading}
+                    className="w-full bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 font-semibold py-2.5 rounded-lg text-sm transition cursor-pointer"
+                  >
+                    {loading ? 'Sending OTP...' : 'Send Login OTP'}
+                  </button>
+                </form>
+              ) : (
+                <form onSubmit={handleVerifyLoginOtp} className="space-y-3.5">
+                  <div>
+                    <label className="block text-xs font-medium text-gray-700 mb-1">
+                      6-Digit OTP sent to {email}
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      maxLength={6}
+                      value={otp}
+                      onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))}
+                      placeholder="123456"
+                      className="w-full bg-white border border-gray-300 text-gray-900 rounded-lg px-3.5 py-2 text-center tracking-widest text-lg font-mono focus:outline-none focus:border-blue-600"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={loading || otp.length !== 6}
+                    className="w-full bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 font-semibold py-2.5 rounded-lg text-sm transition cursor-pointer"
+                  >
+                    {loading ? 'Verifying...' : 'Verify & Sign In'}
+                  </button>
+                </form>
+              )}
+            </>
+          )}
+
+          {tab === 'register' && regStep === 'email' && (
+            <form onSubmit={handleSendRegOtp} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-medium text-gray-700 mb-1">
+                  Email Address
+                </label>
+                <input
+                  type="email"
+                  required
+                  autoComplete="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  className="w-full bg-white border border-gray-300 text-gray-900 rounded-lg px-3.5 py-2 text-sm focus:outline-none focus:border-blue-600"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 font-semibold py-2.5 rounded-lg text-sm transition cursor-pointer"
+              >
+                {loading ? 'Sending OTP...' : 'Send Verification OTP'}
+              </button>
+            </form>
+          )}
+
+          {tab === 'register' && regStep === 'otp' && (
+            <form onSubmit={handleVerifyRegOtp} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-medium text-gray-700 mb-1">
+                  Enter 6-Digit Code
+                </label>
+                <input
+                  type="text"
+                  required
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  value={otp}
+                  onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))}
+                  placeholder="123456"
+                  className="w-full bg-white border border-gray-300 text-gray-900 rounded-lg px-3.5 py-2 text-center tracking-widest text-lg font-mono focus:outline-none focus:border-blue-600"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={loading || otp.length !== 6}
+                className="w-full bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 font-semibold py-2.5 rounded-lg text-sm transition cursor-pointer"
+              >
+                {loading ? 'Verifying...' : 'Verify Email'}
+              </button>
+              <div className="flex justify-between text-xs text-gray-500">
+                <button type="button" onClick={() => setRegStep('email')} className="hover:text-gray-800">
+                  ← Change email
+                </button>
+                <button type="button" onClick={handleSendRegOtp} className="text-blue-600 hover:underline">
+                  Resend OTP
+                </button>
+              </div>
+            </form>
+          )}
+
+          {tab === 'register' && regStep === 'details' && (
+            <form onSubmit={handleCompleteRegistration} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-medium text-gray-700 mb-1">
+                  Choose Unique Username
+                </label>
+                <input
+                  type="text"
+                  required
+                  autoComplete="username"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder="anand01"
+                  className={`w-full bg-white border rounded-lg px-3.5 py-2 text-sm text-gray-900 focus:outline-none ${
+                    usernameStatus === 'taken'
+                      ? 'border-red-400'
+                      : usernameStatus === 'available'
+                        ? 'border-green-500'
+                        : 'border-gray-300 focus:border-blue-600'
+                  }`}
+                />
+                {usernameStatus === 'checking' && (
+                  <p className="text-[11px] text-gray-500 mt-1">Checking availability...</p>
+                )}
+                {usernameStatus === 'available' && (
+                  <p className="text-[11px] text-green-600 mt-1">✓ {usernameMsg}</p>
+                )}
+                {usernameStatus === 'taken' && (
+                  <p className="text-[11px] text-red-600 mt-1">✗ {usernameMsg}</p>
+                )}
+              </div>
+
+              <div>
                 <PasswordField
-                  label="Password"
-                  autoComplete="current-password"
+                  label="Create Password"
+                  autoComplete="new-password"
                   value={password}
                   onChange={setPassword}
+                  placeholder="Watch$123"
                   show={showPassword}
                   onToggleShow={() => setShowPassword((prev) => !prev)}
                 />
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="w-full bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 font-semibold py-2.5 rounded-lg text-sm transition"
-                >
-                  {loading ? 'Signing in...' : 'Sign In'}
-                </button>
-              </form>
-            ) : !loginOtpSent ? (
-              <form onSubmit={handleSendLoginOtp} className="space-y-3.5">
-                <div>
-                  <label className="block text-xs font-medium text-gray-700 mb-1">Email</label>
-                  <input
-                    type="email"
-                    required
-                    autoComplete="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@example.com"
-                    className="w-full bg-white border border-gray-300 text-gray-900 rounded-lg px-3.5 py-2 text-sm focus:outline-none focus:border-blue-600"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="w-full bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 font-semibold py-2.5 rounded-lg text-sm transition"
-                >
-                  {loading ? 'Sending OTP...' : 'Send Login OTP'}
-                </button>
-              </form>
-            ) : (
-              <form onSubmit={handleVerifyLoginOtp} className="space-y-3.5">
-                <div>
-                  <label className="block text-xs font-medium text-gray-700 mb-1">
-                    6-Digit OTP sent to {email}
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
-                    maxLength={6}
-                    value={otp}
-                    onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))}
-                    placeholder="123456"
-                    className="w-full bg-white border border-gray-300 text-gray-900 rounded-lg px-3.5 py-2 text-center tracking-widest text-lg font-mono focus:outline-none focus:border-blue-600"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={loading || otp.length !== 6}
-                  className="w-full bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 font-semibold py-2.5 rounded-lg text-sm transition"
-                >
-                  {loading ? 'Verifying...' : 'Verify & Sign In'}
-                </button>
-              </form>
-            )}
-          </>
-        )}
+                <p className="text-[11px] text-gray-500 mt-1">
+                  Min 8 chars: uppercase, lowercase, number, and one of{' '}
+                  <span className="font-medium text-gray-700"># @ $ *</span>
+                </p>
+              </div>
 
-        {tab === 'register' && regStep === 'email' && (
-          <form onSubmit={handleSendRegOtp} className="space-y-3.5">
-            <div>
-              <label className="block text-xs font-medium text-gray-700 mb-1">
-                Email Address
-              </label>
-              <input
-                type="email"
-                required
-                autoComplete="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@example.com"
-                className="w-full bg-white border border-gray-300 text-gray-900 rounded-lg px-3.5 py-2 text-sm focus:outline-none focus:border-blue-600"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 font-semibold py-2.5 rounded-lg text-sm transition"
-            >
-              {loading ? 'Sending OTP...' : 'Send Verification OTP'}
-            </button>
-          </form>
-        )}
+              <div>
+                <PasswordField
+                  label="Confirm Password"
+                  autoComplete="new-password"
+                  value={confirmPassword}
+                  onChange={setConfirmPassword}
+                  placeholder="Re-enter password"
+                  show={showConfirmPassword}
+                  onToggleShow={() => setShowConfirmPassword((prev) => !prev)}
+                />
+                {passwordsMismatch && (
+                  <p className="text-[11px] text-red-600 mt-1">Passwords do not match</p>
+                )}
+              </div>
 
-        {tab === 'register' && regStep === 'otp' && (
-          <form onSubmit={handleVerifyRegOtp} className="space-y-3.5">
-            <div>
-              <label className="block text-xs font-medium text-gray-700 mb-1">
-                Enter 6-Digit Code
-              </label>
-              <input
-                type="text"
-                required
-                inputMode="numeric"
-                autoComplete="one-time-code"
-                maxLength={6}
-                value={otp}
-                onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))}
-                placeholder="123456"
-                className="w-full bg-white border border-gray-300 text-gray-900 rounded-lg px-3.5 py-2 text-center tracking-widest text-lg font-mono focus:outline-none focus:border-blue-600"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={loading || otp.length !== 6}
-              className="w-full bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 font-semibold py-2.5 rounded-lg text-sm transition"
-            >
-              {loading ? 'Verifying...' : 'Verify Email'}
-            </button>
-            <div className="flex justify-between text-xs text-gray-500">
-              <button type="button" onClick={() => setRegStep('email')} className="hover:text-gray-800">
-                ← Change email
+              <button
+                type="submit"
+                disabled={
+                  loading ||
+                  passwordsMismatch ||
+                  usernameStatus === 'taken' ||
+                  usernameStatus === 'checking'
+                }
+                className="w-full bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 font-semibold py-2.5 rounded-lg text-sm transition cursor-pointer"
+              >
+                {loading ? 'Creating account...' : 'Complete Registration'}
               </button>
-              <button type="button" onClick={handleSendRegOtp} className="text-blue-600 hover:underline">
-                Resend OTP
-              </button>
-            </div>
-          </form>
-        )}
-
-        {tab === 'register' && regStep === 'details' && (
-          <form onSubmit={handleCompleteRegistration} className="space-y-3.5">
-            <div>
-              <label className="block text-xs font-medium text-gray-700 mb-1">
-                Choose Unique Username
-              </label>
-              <input
-                type="text"
-                required
-                autoComplete="username"
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                placeholder="anand01"
-                className={`w-full bg-white border rounded-lg px-3.5 py-2 text-sm text-gray-900 focus:outline-none ${
-                  usernameStatus === 'taken'
-                    ? 'border-red-400'
-                    : usernameStatus === 'available'
-                      ? 'border-green-500'
-                      : 'border-gray-300 focus:border-blue-600'
-                }`}
-              />
-              {usernameStatus === 'checking' && (
-                <p className="text-[11px] text-gray-500 mt-1">Checking availability...</p>
-              )}
-              {usernameStatus === 'available' && (
-                <p className="text-[11px] text-green-600 mt-1">✓ {usernameMsg}</p>
-              )}
-              {usernameStatus === 'taken' && (
-                <p className="text-[11px] text-red-600 mt-1">✗ {usernameMsg}</p>
-              )}
-            </div>
-
-            <div>
-              <PasswordField
-                label="Create Password"
-                autoComplete="new-password"
-                value={password}
-                onChange={setPassword}
-                placeholder="Watch$123"
-                show={showPassword}
-                onToggleShow={() => setShowPassword((prev) => !prev)}
-              />
-              <p className="text-[11px] text-gray-500 mt-1">
-                Min 8 chars: uppercase, lowercase, number, and one of{' '}
-                <span className="font-medium text-gray-700"># @ $ *</span>
-              </p>
-            </div>
-
-            <div>
-              <PasswordField
-                label="Confirm Password"
-                autoComplete="new-password"
-                value={confirmPassword}
-                onChange={setConfirmPassword}
-                placeholder="Re-enter password"
-                show={showConfirmPassword}
-                onToggleShow={() => setShowConfirmPassword((prev) => !prev)}
-              />
-              {passwordsMismatch && (
-                <p className="text-[11px] text-red-600 mt-1">Passwords do not match</p>
-              )}
-            </div>
-
-            <button
-              type="submit"
-              disabled={
-                loading ||
-                passwordsMismatch ||
-                usernameStatus === 'taken' ||
-                usernameStatus === 'checking'
-              }
-              className="w-full bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 font-semibold py-2.5 rounded-lg text-sm transition"
-            >
-              {loading ? 'Creating account...' : 'Complete Registration'}
-            </button>
-          </form>
-        )}
+            </form>
+          )}
+        </div>
       </div>
     </div>
   );
