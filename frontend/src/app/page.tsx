@@ -676,6 +676,26 @@ export default function NextBommaDashboard() {
     }
   }, []);
 
+  // Auto-open Sign In modal once after 6 seconds for unauthenticated visitors
+  useEffect(() => {
+    const savedToken = localStorage.getItem('token');
+    if (savedToken || token) return;
+
+    const alreadyPrompted = sessionStorage.getItem('nb-auth-prompted');
+    if (alreadyPrompted) return;
+
+    const timer = setTimeout(() => {
+      // Double-check they haven't logged in or opened another modal during the delay
+      if (!localStorage.getItem('token')) {
+        sessionStorage.setItem('nb-auth-prompted', '1');
+        setAuthPrompt('Rate titles, write reviews, and build your personal NextBomma list.');
+        setAuthModalOpen(true);
+      }
+    }, 4000); // 4 seconds after page load
+
+    return () => clearTimeout(timer);
+  }, [token]);
+
   useEffect(() => {
     const savedToken = localStorage.getItem('token');
     const savedUser = localStorage.getItem('user');
@@ -1306,7 +1326,7 @@ export default function NextBommaDashboard() {
             ))}
           </div>
           </div>
-        <main className="max-w-7xl mx-auto p-3.5 sm:p-6 space-y-5 sm:space-y-6 mt-12">
+        <main className="max-w-7xl mx-auto p-3.5 sm:p-6 space-y-5 sm:space-y-6 mt-17 md:mt-12">
           {serverOffline && (
             <div
               className="flex items-center justify-between gap-3 px-4 py-3 rounded-2xl text-xs sm:text-sm"
