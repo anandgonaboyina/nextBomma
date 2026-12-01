@@ -2,12 +2,14 @@
 
 import { useState, useEffect } from 'react';
 import ChipAutocomplete from './ChipAutocomplete';
+import { extractYouTubeVideoId } from './AddMediaModal';
 import {
   CATEGORY_PRESETS,
   COUNTRY_PRESETS,
   LANGUAGE_PRESETS,
   MediaItem,
   MediaType,
+  SOURCE_PRESETS,
   SourceLink,
   TAG_PRESETS,
   TYPE_LABELS,
@@ -82,7 +84,6 @@ export default function MediaDetailModal({
       .then((res) => res.json())
       .then((data: MediaItem) => {
         setMedia(data);
-        // Pre-fill Admin fields
         setAdminTitle(data.title || '');
         setAdminType(data.type || 'movie');
         setAdminYear(data.releaseYear ? String(data.releaseYear) : '');
@@ -99,7 +100,6 @@ export default function MediaDetailModal({
       .finally(() => setLoading(false));
   }, [mediaId]);
 
-  // Sync user's existing personal watchlist entry into editor inputs
   useEffect(() => {
     if (myEntry) {
       setWatchStatus(myEntry.watchStatus || 'completed');
@@ -127,7 +127,6 @@ export default function MediaDetailModal({
     if (res.ok) setMedia(await res.json());
   };
 
-  // Save or Update user's personal rating, review, categories, tags, sources & visibility
   const handleSaveMyEntry = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!token) {
@@ -141,7 +140,16 @@ export default function MediaDetailModal({
     setMsg('');
 
     try {
-      const validSources = userSources.filter((s) => s.name.trim());
+      const sanitizedSources = userSources
+        .filter((s) => s.name.trim())
+        .map((s) => ({
+          name: s.name.trim(),
+          url:
+            s.name.trim().toLowerCase() === 'youtube' && extractYouTubeVideoId(s.url)
+              ? s.url.trim()
+              : '',
+        }));
+
       const url = myEntry
         ? `${API}/api/users/watchlist/${myEntry._id}`
         : `${API}/api/users/watchlist`;
@@ -163,7 +171,7 @@ export default function MediaDetailModal({
           personalReview,
           categories: userCategories,
           tags: userTags,
-          sources: validSources,
+          sources: sanitizedSources,
         }),
       });
       const data = await res.json();
@@ -182,7 +190,6 @@ export default function MediaDetailModal({
     }
   };
 
-  // Admin: Upload replacement banner to Cloudinary
   const handleAdminBannerFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -207,13 +214,22 @@ export default function MediaDetailModal({
     }
   };
 
-  // Admin: Save master media edits
   const handleAdminSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!media) return;
     setSaving(true);
     setErr('');
     try {
+      const sanitizedAdminSources = adminSources
+        .filter((s) => s.name.trim())
+        .map((s) => ({
+          name: s.name.trim(),
+          url:
+            s.name.trim().toLowerCase() === 'youtube' && extractYouTubeVideoId(s.url)
+              ? s.url.trim()
+              : '',
+        }));
+
       const res = await fetch(`${API}/api/media/${media._id}/admin`, {
         method: 'PUT',
         headers: {
@@ -230,7 +246,7 @@ export default function MediaDetailModal({
           tags: adminTags,
           bannerUrl: adminBannerUrl,
           bannerPublicId: adminBannerPublicId,
-          sources: adminSources.filter((s) => s.name.trim()),
+          sources: sanitizedAdminSources,
           isAdminPick: adminPick,
         }),
       });
@@ -453,7 +469,7 @@ export default function MediaDetailModal({
 
                   <div className="space-y-2">
                     <label className="block text-xs font-medium text-gray-700">
-                      Banner URL / YouTube URL or Upload Replacement
+                      YouTube Link or Cloudinary Banner Upload
                     </label>
                     <input
                       type="url"
@@ -462,7 +478,7 @@ export default function MediaDetailModal({
                         setAdminBannerUrl(e.target.value);
                         setAdminBannerPublicId('');
                       }}
-                      placeholder="https://..."
+                      placeholder="https://www.youtube.com/watch?v=..."
                       className="w-full bg-white border border-gray-300 rounded-lg px-3 py-2 text-xs"
                     />
                     <input
@@ -477,7 +493,7 @@ export default function MediaDetailModal({
                   <div className="space-y-2">
                     <div className="flex justify-between">
                       <label className="text-xs font-medium text-gray-700">
-                        Available Watch Sources
+                        Available Watch Platforms (Links allowed only for YouTube)
                       </label>
                       <button
                         type="button"
@@ -486,48 +502,64 @@ export default function MediaDetailModal({
                         }
                         className="text-xs font-semibold text-purple-700"
                       >
-                        + Add Source
+                        + Add Platform
                       </button>
                     </div>
-                    {adminSources.map((src, i) => (
-                      <div key={i} className="grid grid-cols-12 gap-2">
-                        <input
-                          type="text"
-                          value={src.name}
-                          onChange={(e) =>
-                            setAdminSources((prev) =>
-                              prev.map((item, idx) =>
-                                idx === i ? { ...item, name: e.target.value } : item
+                    {adminSources.map((src, i) => {
+                      const isYt = src.name.trim().toLowerCase() === 'youtube';
+                      return (
+                        <div key={i} className="grid grid-cols-12 gap-2">
+                          <input
+                            type="text"
+                            list="detail-source-presets"
+                            value={src.name}
+                            onChange={(e) =>
+                              setAdminSources((prev) =>
+                                prev.map((item, idx) =>
+                                  idx === i
+                                    ? {
+                                        name: e.target.value,
+                                        url:
+                                          e.target.value.trim().toLowerCase() === 'youtube'
+                                            ? item.url
+                                            : '',
+                                      }
+                                    : item
+                                )
                               )
-                            )
-                          }
-                          placeholder="Platform"
-                          className="col-span-5 bg-white border border-gray-300 rounded-lg px-2.5 py-1.5 text-xs"
-                        />
-                        <input
-                          type="url"
-                          value={src.url}
-                          onChange={(e) =>
-                            setAdminSources((prev) =>
-                              prev.map((item, idx) =>
-                                idx === i ? { ...item, url: e.target.value } : item
-                              )
-                            )
-                          }
-                          placeholder="Link URL"
-                          className="col-span-6 bg-white border border-gray-300 rounded-lg px-2.5 py-1.5 text-xs"
-                        />
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setAdminSources((prev) => prev.filter((_, idx) => idx !== i))
-                          }
-                          className="col-span-1 text-red-500 font-bold"
-                        >
-                          ×
-                        </button>
-                      </div>
-                    ))}
+                            }
+                            placeholder="Platform"
+                            className={`${
+                              isYt ? 'col-span-5' : 'col-span-11'
+                            } bg-white border border-gray-300 rounded-lg px-2.5 py-1.5 text-xs`}
+                          />
+                          {isYt && (
+                            <input
+                              type="url"
+                              value={src.url}
+                              onChange={(e) =>
+                                setAdminSources((prev) =>
+                                  prev.map((item, idx) =>
+                                    idx === i ? { ...item, url: e.target.value } : item
+                                  )
+                                )
+                              }
+                              placeholder="YouTube URL"
+                              className="col-span-6 bg-white border border-gray-300 rounded-lg px-2.5 py-1.5 text-xs"
+                            />
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setAdminSources((prev) => prev.filter((_, idx) => idx !== i))
+                            }
+                            className="col-span-1 text-red-500 font-bold"
+                          >
+                            ×
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
 
                   <div className="flex items-center justify-between pt-2">
@@ -594,38 +626,40 @@ export default function MediaDetailModal({
                     )}
                   </div>
 
-                  {/* Available Sources / Streaming Links */}
+                  {/* Legal Available Platforms & YouTube Watch Links */}
                   <div className="bg-gray-50 border border-gray-200 rounded-xl p-4 space-y-2">
                     <h3 className="text-xs font-bold uppercase tracking-wider text-gray-500">
-                      Available Sources &amp; Links
+                      Available On
                     </h3>
                     {media.sources?.length > 0 ? (
                       <div className="flex flex-wrap gap-2">
-                        {media.sources.map((src, i) =>
-                          src.url ? (
+                        {media.sources.map((src, i) => {
+                          const isSafeYouTube =
+                            src.url && Boolean(extractYouTubeVideoId(src.url));
+                          return isSafeYouTube ? (
                             <a
                               key={i}
                               href={src.url}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1.5 text-xs font-semibold bg-white border border-gray-300 hover:border-blue-500 text-blue-600 px-3 py-1.5 rounded-lg transition"
+                              className="inline-flex items-center gap-1.5 text-xs font-semibold bg-red-50 border border-red-200 hover:bg-red-100 text-red-700 px-3 py-1.5 rounded-lg transition"
                             >
-                              <span>▶ {src.name}</span>
+                              <span>▶ Watch on {src.name}</span>
                               <span className="text-[10px]">↗</span>
                             </a>
                           ) : (
                             <span
                               key={i}
-                              className="text-xs font-medium bg-white border border-gray-200 text-gray-700 px-3 py-1.5 rounded-lg"
+                              className="text-xs font-semibold bg-white border border-gray-200 text-gray-800 px-3 py-1.5 rounded-lg"
                             >
                               {src.name}
                             </span>
-                          )
-                        )}
+                          );
+                        })}
                       </div>
                     ) : (
                       <p className="text-xs text-gray-400">
-                        No source links added yet—add yours below!
+                        No streaming platforms listed yet.
                       </p>
                     )}
                   </div>
@@ -720,6 +754,82 @@ export default function MediaDetailModal({
                     lowercase
                     chipColor="indigo"
                   />
+                </div>
+
+                {/* Add Platform Name (or YouTube link) */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-medium text-gray-700">
+                      Add Where You Watched (Platform Name — Link only for YouTube)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setUserSources((prev) => [...prev, { name: '', url: '' }])}
+                      className="text-xs font-semibold text-blue-600 hover:underline"
+                    >
+                      + Add Platform
+                    </button>
+                  </div>
+                  <datalist id="detail-source-presets">
+                    {SOURCE_PRESETS.map((src) => (
+                      <option key={src} value={src} />
+                    ))}
+                  </datalist>
+                  {userSources.map((src, idx) => {
+                    const isYt = src.name.trim().toLowerCase() === 'youtube';
+                    return (
+                      <div key={idx} className="grid grid-cols-12 gap-2 items-center">
+                        <input
+                          type="text"
+                          list="detail-source-presets"
+                          value={src.name}
+                          onChange={(e) =>
+                            setUserSources((prev) =>
+                              prev.map((item, i) =>
+                                i === idx
+                                  ? {
+                                      name: e.target.value,
+                                      url:
+                                        e.target.value.trim().toLowerCase() === 'youtube'
+                                          ? item.url
+                                          : '',
+                                    }
+                                  : item
+                              )
+                            )
+                          }
+                          placeholder="Platform (e.g. Netflix, YouTube)"
+                          className={`${
+                            isYt ? 'col-span-5' : 'col-span-11'
+                          } bg-white border border-gray-300 rounded-lg px-3 py-1.5 text-xs`}
+                        />
+                        {isYt && (
+                          <input
+                            type="url"
+                            value={src.url}
+                            onChange={(e) =>
+                              setUserSources((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx ? { ...item, url: e.target.value } : item
+                                )
+                              )
+                            }
+                            placeholder="https://www.youtube.com/watch?v=..."
+                            className="col-span-6 bg-white border border-gray-300 rounded-lg px-3 py-1.5 text-xs"
+                          />
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setUserSources((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="col-span-1 text-gray-400 hover:text-red-500 font-bold"
+                        >
+                          ×
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
 
                 <div>

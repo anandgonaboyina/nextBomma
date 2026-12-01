@@ -3,8 +3,8 @@ import './globals.css';
 import GoogleProvider from '@/components/GoogleProvider';
 
 export const metadata: Metadata = {
-  title: 'Media Watchlist',
-  description: 'Track your movies, series, and anime',
+  title: 'NextBomma — Find Your Next Watch',
+  description: 'Movies, Anime & Web Series ranked by personal watchlists & taste',
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

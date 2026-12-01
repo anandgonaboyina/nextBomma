@@ -1,26 +1,22 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { UserProfile } from '@/data/presets';
 
-type TabKey = 'explore' | 'add' | 'lists' | 'settings';
+export type NavTabKey = 'explore' | 'add' | 'lists';
 
 interface BottomPillNavProps {
-  activeTab: TabKey;
-  user: UserProfile | null;
-  onSelect: (tab: TabKey) => void;
+  activeTab: NavTabKey;
+  onSelect: (tab: NavTabKey) => void;
 }
 
 export default function BottomPillNav({
   activeTab,
-  user,
   onSelect,
 }: BottomPillNavProps) {
-  const btnRefs = useRef<Record<TabKey, HTMLButtonElement | null>>({
+  const btnRefs = useRef<Record<NavTabKey, HTMLButtonElement | null>>({
     explore: null,
     add: null,
     lists: null,
-    settings: null,
   });
 
   const [pill, setPill] = useState({ left: 0, width: 0, ready: false });
@@ -39,10 +35,10 @@ export default function BottomPillNav({
     updatePill();
     window.addEventListener('resize', updatePill);
     return () => window.removeEventListener('resize', updatePill);
-  }, [activeTab, user]);
+  }, [activeTab]);
 
   const baseBtn =
-    'relative z-10 flex items-center justify-center gap-1.5 h-9 px-3.5 sm:px-4 rounded-full text-xs sm:text-sm font-semibold whitespace-nowrap transition-colors duration-200 shrink-0';
+    'relative z-10 flex items-center justify-center gap-1.5 h-9 px-4 sm:px-5 rounded-full text-xs sm:text-sm font-semibold whitespace-nowrap transition-colors duration-200 shrink-0';
 
   return (
     <nav
@@ -88,7 +84,7 @@ export default function BottomPillNav({
             <circle cx="11" cy="11" r="8" />
             <path strokeLinecap="round" d="M21 21l-4.35-4.35" />
           </svg>
-          <span className="hidden sm:inline">Explore</span>
+          <span>Explore</span>
         </button>
 
         {/* + Add */}
@@ -114,7 +110,7 @@ export default function BottomPillNav({
           >
             <path strokeLinecap="round" d="M12 5v14M5 12h14" />
           </svg>
-          <span className="hidden md:inline">Add</span>
+          <span>Add</span>
         </button>
 
         {/* My Lists */}
@@ -143,37 +139,7 @@ export default function BottomPillNav({
               d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"
             />
           </svg>
-          <span className="hidden sm:inline">My Lists</span>
-        </button>
-
-        {/* Settings / Profile */}
-        <button
-          ref={(el) => {
-            btnRefs.current.settings = el;
-          }}
-          type="button"
-          aria-label={user ? 'Settings' : 'Sign In'}
-          onClick={() => onSelect('settings')}
-          className={`relative z-10 flex items-center justify-center gap-1.5 h-9 px-2.5 sm:pl-2 sm:pr-3.5 rounded-full text-xs sm:text-sm font-semibold whitespace-nowrap transition-colors duration-200 shrink-0 ${
-            activeTab === 'settings'
-              ? 'text-white'
-              : 'text-gray-700 hover:text-gray-900'
-          }`}
-        >
-          {user?.avatar?.url ? (
-            <img
-              src={user.avatar.url}
-              alt={user.username}
-              className="w-5 h-5 sm:w-6 sm:h-6 rounded-full object-cover shrink-0"
-            />
-          ) : (
-            <span className="w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-blue-100 text-blue-700 text-[11px] sm:text-xs font-bold flex items-center justify-center shrink-0">
-              {user ? user.username?.[0]?.toUpperCase() || '?' : '👤'}
-            </span>
-          )}
-          <span className="hidden sm:inline">
-            {user ? 'Settings' : 'Sign In'}
-          </span>
+          <span>My Lists</span>
         </button>
       </div>
     </nav>

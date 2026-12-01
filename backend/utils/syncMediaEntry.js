@@ -1,9 +1,9 @@
 const Media = require('../models/Media');
-const { resolveMediaBanner } = require('./youtubeThumbnail');
+const { extractYouTubeId, resolveMediaBanner } = require('./youtubeThumbnail');
 const { deleteFromCloudinary } = require('../config/cloudinary');
 
 const escapeRegex = (str = '') =>
-  String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  String(str).replace(/[.*+?^\${}()|[\]\\]/g, '\\\$&');
 
 const normalizeStringArray = (arr, lowercase = false) => {
   if (!Array.isArray(arr)) return [];
@@ -14,14 +14,20 @@ const normalizeStringArray = (arr, lowercase = false) => {
   return [...new Set(cleaned)];
 };
 
+// Only allow clickable URLs if they point to YouTube; all other platforms store name only
 const normalizeSources = (sources = []) => {
   if (!Array.isArray(sources)) return [];
   return sources
     .filter((s) => s && String(s.name || '').trim())
-    .map((s) => ({
-      name: String(s.name).trim(),
-      url: String(s.url || '').trim(),
-    }));
+    .map((s) => {
+      const name = String(s.name).trim();
+      const rawUrl = String(s.url || '').trim();
+      const ytId = extractYouTubeId(rawUrl);
+      return {
+        name,
+        url: ytId ? rawUrl : '',
+      };
+    });
 };
 
 const updateAverageRating = (media) => {
@@ -51,7 +57,9 @@ const upsertCanonicalMedia = async ({ user, payload, isPublic }) => {
   const categories = normalizeStringArray(payload.categories);
   const tags = normalizeStringArray(payload.tags, true);
   const sources = normalizeSources(payload.sources);
-  const resolvedBanner = resolveMediaBanner(payload.bannerUrl, sources);
+
+  const youtubeInput = String(payload.youtubeUrl || payload.bannerUrl || '').trim();
+  const resolvedBanner = resolveMediaBanner(youtubeInput, sources);
 
   let media = null;
   if (payload.mediaId) {
@@ -65,6 +73,10 @@ const upsertCanonicalMedia = async ({ user, payload, isPublic }) => {
   }
 
   if (!media) {
+    if (!resolvedBanner && user.role !== 'admin') {
+      throw new Error('A valid YouTube trailer, teaser, or movie link is required.');
+    }
+
     media = new Media({
       title,
       type,
@@ -72,7 +84,7 @@ const upsertCanonicalMedia = async ({ user, payload, isPublic }) => {
       releaseYear: payload.releaseYear ? Number(payload.releaseYear) : null,
       countryOfOrigin: String(payload.countryOfOrigin || '').trim(),
       bannerUrl: resolvedBanner,
-      bannerPublicId: String(payload.bannerPublicId || '').trim(),
+      bannerPublicId: '',
       categories,
       tags,
       sources: isPublic
@@ -107,9 +119,6 @@ const upsertCanonicalMedia = async ({ user, payload, isPublic }) => {
         await deleteFromCloudinary(media.bannerPublicId);
       }
       media.bannerUrl = resolvedBanner;
-      if (payload.bannerPublicId !== undefined) {
-        media.bannerPublicId = String(payload.bannerPublicId || '').trim();
-      }
     }
     if (user.role === 'admin') {
       media.isAdminPick = true;

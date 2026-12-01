@@ -22,8 +22,8 @@ interface AddMediaModalProps {
   onSaved: (message: string) => void;
 }
 
-function getPreviewThumbnail(url: string): string {
-  if (!url.trim()) return '';
+export function extractYouTubeVideoId(url: string): string | null {
+  if (!url.trim()) return null;
   const patterns = [
     /(?:youtube\.com\/watch\?v=|youtube\.com\/watch\?.+&v=)([a-zA-Z0-9_-]{11})/,
     /youtu\.be\/([a-zA-Z0-9_-]{11})/,
@@ -31,10 +31,10 @@ function getPreviewThumbnail(url: string): string {
     /youtube\.com\/embed\/([a-zA-Z0-9_-]{11})/,
   ];
   for (const rx of patterns) {
-    const m = url.match(rx);
-    if (m?.[1]) return `https://img.youtube.com/vi/${m[1]}/hqdefault.jpg`;
+    const m = url.trim().match(rx);
+    if (m?.[1]) return m[1];
   }
-  return url.trim();
+  return null;
 }
 
 export default function AddMediaModal({
@@ -46,21 +46,18 @@ export default function AddMediaModal({
   const [title, setTitle] = useState('');
   const [type, setType] = useState<MediaType>('movie');
   const [languages, setLanguages] = useState<string[]>(['English']);
-  const [releaseYear, setReleaseYear] = useState<string>("");
+  const [releaseYear, setReleaseYear] = useState<string>('');
   const [country, setCountry] = useState<string[]>([]);
   const [categories, setCategories] = useState<string[]>([]);
   const [tags, setTags] = useState<string[]>([]);
 
-  // Banner upload mode: 'link' (URL or YouTube) | 'upload' (Cloudinary)
-  const [bannerMode, setBannerMode] = useState<'link' | 'upload'>('link');
-  const [bannerUrl, setBannerUrl] = useState('');
-  const [bannerPublicId, setBannerPublicId] = useState('');
-  const [uploadingBanner, setUploadingBanner] = useState(false);
+  // Mandatory YouTube Trailer / Teaser / Movie Link
+  const [youtubeUrl, setYoutubeUrl] = useState('');
 
-  // Source links / platforms array
+  // Legal Streaming Sources (Name only, URL allowed ONLY for YouTube)
   const [sources, setSources] = useState<SourceLink[]>([{ name: '', url: '' }]);
 
-  // User watchlist specifics (Public by default)
+  // Watchlist Details
   const [visibility, setVisibility] = useState<'public' | 'private'>('public');
   const [watchStatus, setWatchStatus] = useState<WatchStatus>('completed');
   const [personalRating, setPersonalRating] = useState<number>(8.5);
@@ -71,49 +68,56 @@ export default function AddMediaModal({
 
   if (!isOpen) return null;
 
-  const handleBannerFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setError('');
-    setUploadingBanner(true);
-
-    try {
-      const formData = new FormData();
-      formData.append('banner', file);
-
-      const res = await fetch(`${API}/api/media/upload-banner`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-        body: formData,
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.message || 'Banner upload failed');
-        return;
-      }
-      setBannerUrl(data.url);
-      setBannerPublicId(data.publicId);
-    } catch {
-      setError('Failed to upload image to Cloudinary.');
-    } finally {
-      setUploadingBanner(false);
-    }
-  };
+  const extractedYtId = extractYouTubeVideoId(youtubeUrl);
+  const previewThumb = extractedYtId
+    ? `https://img.youtube.com/vi/${extractedYtId}/hqdefault.jpg`
+    : '';
 
   const updateSource = (idx: number, field: 'name' | 'url', val: string) => {
     setSources((prev) =>
-      prev.map((item, i) => (i === idx ? { ...item, [field]: val } : item))
+      prev.map((item, i) => {
+        if (i !== idx) return item;
+        if (field === 'name') {
+          const isYt = val.trim().toLowerCase() === 'youtube';
+          return { name: val, url: isYt ? item.url : '' };
+        }
+        return { ...item, url: val };
+      })
     );
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) return;
+
+    if (!extractedYtId) {
+      setError(
+        'Please enter a valid YouTube trailer, teaser, or official movie link to generate the cover image.'
+      );
+      return;
+    }
+
+    // Validate any YouTube source links
+    for (const src of sources) {
+      if (src.name.trim().toLowerCase() === 'youtube' && src.url.trim()) {
+        if (!extractYouTubeVideoId(src.url)) {
+          setError('YouTube source link must be a valid youtube.com or youtu.be URL.');
+          return;
+        }
+      }
+    }
+
     setError('');
     setSubmitting(true);
 
     try {
-      const validSources = sources.filter((s) => s.name.trim());
+      const sanitizedSources = sources
+        .filter((s) => s.name.trim())
+        .map((s) => ({
+          name: s.name.trim(),
+          url: s.name.trim().toLowerCase() === 'youtube' ? s.url.trim() : '',
+        }));
+
       const res = await fetch(`${API}/api/users/watchlist`, {
         method: 'POST',
         headers: {
@@ -126,11 +130,11 @@ export default function AddMediaModal({
           languages: languages.length > 0 ? languages : ['English'],
           releaseYear: releaseYear ? Number(releaseYear) : null,
           countryOfOrigin: country[0] || '',
-          bannerUrl,
-          bannerPublicId,
+          youtubeUrl: youtubeUrl.trim(),
+          bannerUrl: previewThumb,
           categories,
           tags,
-          sources: validSources,
+          sources: sanitizedSources,
           visibility,
           watchStatus,
           personalRating,
@@ -143,12 +147,11 @@ export default function AddMediaModal({
         return;
       }
 
-      // Reset form
       setTitle('');
+      setReleaseYear('');
+      setYoutubeUrl('');
       setCategories([]);
       setTags([]);
-      setBannerUrl('');
-      setBannerPublicId('');
       setSources([{ name: '', url: '' }]);
       setPersonalReview('');
       onSaved(data.message || 'Saved to watchlist!');
@@ -159,8 +162,6 @@ export default function AddMediaModal({
       setSubmitting(false);
     }
   };
-
-  const previewImg = getPreviewThumbnail(bannerUrl);
 
   return (
     <div
@@ -173,9 +174,11 @@ export default function AddMediaModal({
       >
         <div className="flex items-center justify-between border-b border-gray-100 pb-3">
           <div>
-            <h2 className="text-lg font-bold text-gray-900">Add Movie, Anime, or Web Series</h2>
+            <h2 className="text-lg font-bold text-gray-900">
+              Add Movie, Anime, or Web Series
+            </h2>
             <p className="text-xs text-gray-500">
-              Links to existing catalog if already present, or creates a new shared card.
+              Paste a YouTube trailer or official video link to auto-generate the cover thumbnail.
             </p>
           </div>
           <button
@@ -260,7 +263,7 @@ export default function AddMediaModal({
                 required
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="e.g. Interstellar, Attack on Titan, Dark"
+                placeholder="e.g. Bommarillu, Solo Leveling, Squid Game"
                 className="w-full bg-white border border-gray-300 rounded-xl px-3.5 py-2 text-sm focus:outline-none focus:border-blue-600"
               />
             </div>
@@ -273,7 +276,7 @@ export default function AddMediaModal({
                 max={2100}
                 value={releaseYear}
                 onChange={(e) => setReleaseYear(e.target.value)}
-                placeholder="2024"
+                placeholder="2026"
                 className="w-full bg-white border border-gray-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-blue-600"
               />
             </div>
@@ -291,17 +294,56 @@ export default function AddMediaModal({
             </div>
           </div>
 
-          {/* Available Languages (Multiple) */}
+          {/* Mandatory YouTube Trailer / Teaser / Official Movie Link */}
+          <div className="bg-gray-50 border border-gray-200 rounded-xl p-3.5 space-y-2.5">
+            <label className="block text-xs font-semibold text-gray-800">
+              YouTube Trailer / Teaser / Movie Link *{' '}
+              <span className="font-normal text-gray-500">
+                (Auto-grabs thumbnail in background)
+              </span>
+            </label>
+            <input
+              type="url"
+              required
+              value={youtubeUrl}
+              onChange={(e) => setYoutubeUrl(e.target.value)}
+              placeholder="https://www.youtube.com/watch?v=... or https://youtu.be/..."
+              className="w-full bg-white border border-gray-300 rounded-lg px-3 py-2 text-xs sm:text-sm focus:outline-none focus:border-blue-600"
+            />
+
+            {youtubeUrl.trim() && !extractedYtId && (
+              <p className="text-[11px] text-red-600">
+                Enter a valid YouTube link (youtube.com/watch?v=..., youtu.be/..., or /shorts/...).
+              </p>
+            )}
+
+            {previewThumb && (
+              <div className="flex items-center gap-3 pt-1">
+                <div className="relative h-24 w-40 rounded-lg overflow-hidden border border-gray-200 bg-gray-900 shrink-0">
+                  <img
+                    src={previewThumb}
+                    alt="YouTube thumbnail preview"
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+                <span className="text-xs text-emerald-700 font-medium">
+                  ✓ Thumbnail automatically grabbed from YouTube
+                </span>
+              </div>
+            )}
+          </div>
+
+          {/* Available Languages */}
           <ChipAutocomplete
-            label="Available Languages (Select one or more)"
-            placeholder="Type language (English, Telugu, Japanese...)"
+            label="Available Languages"
+            placeholder="Type language (Telugu, English, Japanese, Hindi...)"
             options={LANGUAGE_PRESETS}
             selected={languages}
             onChange={setLanguages}
             chipColor="blue"
           />
 
-          {/* Categories & Tags Autocomplete Chips */}
+          {/* Categories & Tags */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <ChipAutocomplete
               label="Categories / Genres"
@@ -322,87 +364,18 @@ export default function AddMediaModal({
             />
           </div>
 
-          {/* Banner Photo: URL / YouTube Link OR Cloudinary Upload */}
-          <div className="bg-gray-50 border border-gray-200 rounded-xl p-3.5 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <label className="text-xs font-semibold text-gray-700">
-                Banner Image (Link / YouTube Thumbnail or Cloudinary Upload)
-              </label>
-              <div className="flex gap-1.5 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setBannerMode('link')}
-                  className={`px-2.5 py-1 rounded-md font-medium ${
-                    bannerMode === 'link'
-                      ? 'bg-blue-600 text-white'
-                      : 'bg-white text-gray-600 border border-gray-200'
-                  }`}
-                >
-                  Paste Link / YT
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setBannerMode('upload')}
-                  className={`px-2.5 py-1 rounded-md font-medium ${
-                    bannerMode === 'upload'
-                      ? 'bg-blue-600 text-white'
-                      : 'bg-white text-gray-600 border border-gray-200'
-                  }`}
-                >
-                  Upload Image
-                </button>
-              </div>
-            </div>
-
-            {bannerMode === 'link' ? (
-              <input
-                type="url"
-                value={bannerUrl}
-                onChange={(e) => {
-                  setBannerUrl(e.target.value);
-                  setBannerPublicId('');
-                }}
-                placeholder="Paste image URL or YouTube trailer/movie URL (auto-grabs thumbnail)"
-                className="w-full bg-white border border-gray-300 rounded-lg px-3 py-2 text-xs sm:text-sm focus:outline-none focus:border-blue-600"
-              />
-            ) : (
-              <div className="flex items-center gap-3">
-                <input
-                  type="file"
-                  accept="image/*"
-                  onChange={handleBannerFileUpload}
-                  disabled={uploadingBanner}
-                  className="text-xs text-gray-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100"
-                />
-                {uploadingBanner && (
-                  <span className="text-xs text-blue-600 font-medium">Uploading...</span>
-                )}
-              </div>
-            )}
-
-            {previewImg && (
-              <div className="relative h-28 w-48 rounded-lg overflow-hidden border border-gray-200 bg-gray-100">
-                <img
-                  src={previewImg}
-                  alt="Banner preview"
-                  className="w-full h-full object-cover"
-                />
-              </div>
-            )}
-          </div>
-
-          {/* Where to Watch / Source Links Array */}
+          {/* Safe Legal Platforms (Name only; URL allowed ONLY if YouTube) */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <label className="text-xs font-medium text-gray-700">
-                Where to Watch (Platform Name &amp; Optional Link — YouTube links auto-grab thumbnail)
+                Where to Watch (Platform Name — Link allowed only for official YouTube videos)
               </label>
               <button
                 type="button"
                 onClick={() => setSources((prev) => [...prev, { name: '', url: '' }])}
                 className="text-xs font-semibold text-blue-600 hover:underline"
               >
-                + Add Source
+                + Add Platform
               </button>
             </div>
 
@@ -412,36 +385,47 @@ export default function AddMediaModal({
               ))}
             </datalist>
 
-            {sources.map((src, idx) => (
-              <div key={idx} className="grid grid-cols-12 gap-2">
-                <input
-                  type="text"
-                  list="source-platform-presets"
-                  value={src.name}
-                  onChange={(e) => updateSource(idx, 'name', e.target.value)}
-                  placeholder="Platform (e.g. Netflix, YouTube)"
-                  className="col-span-5 bg-white border border-gray-300 rounded-lg px-3 py-1.5 text-xs sm:text-sm focus:outline-none focus:border-blue-600"
-                />
-                <input
-                  type="url"
-                  value={src.url}
-                  onChange={(e) => updateSource(idx, 'url', e.target.value)}
-                  placeholder="https://... (optional)"
-                  className="col-span-6 bg-white border border-gray-300 rounded-lg px-3 py-1.5 text-xs sm:text-sm focus:outline-none focus:border-blue-600"
-                />
-                <button
-                  type="button"
-                  onClick={() =>
-                    setSources((prev) =>
-                      prev.length > 1 ? prev.filter((_, i) => i !== idx) : [{ name: '', url: '' }]
-                    )
-                  }
-                  className="col-span-1 text-gray-400 hover:text-red-500 text-sm font-bold"
-                >
-                  ×
-                </button>
-              </div>
-            ))}
+            {sources.map((src, idx) => {
+              const isYouTubeSource = src.name.trim().toLowerCase() === 'youtube';
+              return (
+                <div key={idx} className="grid grid-cols-12 gap-2 items-center">
+                  <input
+                    type="text"
+                    list="source-platform-presets"
+                    value={src.name}
+                    onChange={(e) => updateSource(idx, 'name', e.target.value)}
+                    placeholder="Platform (e.g. Netflix, Prime Video, YouTube)"
+                    className={`${
+                      isYouTubeSource ? 'col-span-5' : 'col-span-11'
+                    } bg-white border border-gray-300 rounded-lg px-3 py-1.5 text-xs sm:text-sm focus:outline-none focus:border-blue-600`}
+                  />
+
+                  {isYouTubeSource && (
+                    <input
+                      type="url"
+                      value={src.url}
+                      onChange={(e) => updateSource(idx, 'url', e.target.value)}
+                      placeholder="https://www.youtube.com/watch?v=... (optional)"
+                      className="col-span-6 bg-white border border-gray-300 rounded-lg px-3 py-1.5 text-xs sm:text-sm focus:outline-none focus:border-blue-600"
+                    />
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSources((prev) =>
+                        prev.length > 1
+                          ? prev.filter((_, i) => i !== idx)
+                          : [{ name: '', url: '' }]
+                      )
+                    }
+                    className="col-span-1 text-gray-400 hover:text-red-500 text-sm font-bold"
+                  >
+                    ×
+                  </button>
+                </div>
+              );
+            })}
           </div>
 
           {/* Personal Rating, Status & Review */}
@@ -465,7 +449,9 @@ export default function AddMediaModal({
             <div>
               <div className="flex justify-between text-xs font-medium text-gray-700 mb-1">
                 <span>Your Personal Rating</span>
-                <span className="text-amber-600 font-bold">★ {personalRating.toFixed(1)} / 10</span>
+                <span className="text-amber-600 font-bold">
+                  ★ {personalRating.toFixed(1)} / 10
+                </span>
               </div>
               <input
                 type="range"
@@ -506,7 +492,7 @@ export default function AddMediaModal({
             </button>
             <button
               type="submit"
-              disabled={submitting || uploadingBanner}
+              disabled={submitting || !extractedYtId}
               className="bg-blue-600 hover:bg-blue-700 text-white font-semibold px-5 py-2 rounded-xl text-sm disabled:opacity-50 transition"
             >
               {submitting ? 'Saving...' : 'Save to Watchlist'}

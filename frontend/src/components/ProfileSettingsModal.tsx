@@ -5,39 +5,32 @@ import ChipAutocomplete from './ChipAutocomplete';
 import {
   CATEGORY_PRESETS,
   LANGUAGE_PRESETS,
-  STATUS_LABELS,
   TAG_PRESETS,
-  TYPE_LABELS,
   UserProfile,
-  WatchlistEntry,
 } from '@/data/presets';
 
 const API = process.env.NEXT_PUBLIC_API_URL;
 
 interface ProfileSettingsModalProps {
   isOpen: boolean;
-  initialTab?: 'lists' | 'preferences' | 'account';
+  initialTab?: 'preferences' | 'account';
   token: string;
   profile: UserProfile | null;
   onClose: () => void;
   onProfileUpdated: () => void;
-  onOpenMediaDetail: (mediaId: string) => void;
   onLogout: () => void;
 }
 
 export default function ProfileSettingsModal({
   isOpen,
-  initialTab = 'lists',
+  initialTab = 'preferences',
   token,
   profile,
   onClose,
   onProfileUpdated,
-  onOpenMediaDetail,
   onLogout,
 }: ProfileSettingsModalProps) {
-  const [tab, setTab] = useState<'lists' | 'preferences' | 'account'>(initialTab);
-  const [listVisibilityTab, setListVisibilityTab] = useState<'public' | 'private'>('public');
-  const [listFilterQuery, setListFilterQuery] = useState('');
+  const [tab, setTab] = useState<'preferences' | 'account'>(initialTab);
 
   // Preferences state
   const [prefLanguages, setPrefLanguages] = useState<string[]>(['English']);
@@ -164,34 +157,6 @@ export default function ProfileSettingsModal({
     }
   };
 
-  const handleRemoveEntry = async (entryId: string) => {
-    try {
-      const res = await fetch(`${API}/api/users/watchlist/${entryId}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (res.ok) {
-        onProfileUpdated();
-      }
-    } catch {
-      setErr('Failed to remove item.');
-    }
-  };
-
-  const activeList: WatchlistEntry[] =
-    (listVisibilityTab === 'public' ? profile.publicList : profile.privateList) || [];
-
-  const filteredEntries = activeList.filter((entry) => {
-    if (!entry.media) return false;
-    const q = listFilterQuery.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      entry.media.title?.toLowerCase().includes(q) ||
-      entry.categories?.some((c) => c.toLowerCase().includes(q)) ||
-      entry.tags?.some((t) => t.toLowerCase().includes(q))
-    );
-  });
-
   return (
     <div
       onClick={onClose}
@@ -199,7 +164,7 @@ export default function ProfileSettingsModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="relative w-full max-w-3xl bg-white border border-gray-200 rounded-2xl shadow-2xl p-6 space-y-5 my-8 max-h-[90vh] overflow-y-auto"
+        className="relative w-full max-w-2xl bg-white border border-gray-200 rounded-2xl shadow-2xl p-6 space-y-5 my-8 max-h-[90vh] overflow-y-auto"
       >
         {/* Header with Avatar */}
         <div className="flex items-center justify-between border-b border-gray-100 pb-4">
@@ -250,16 +215,7 @@ export default function ProfileSettingsModal({
         </div>
 
         {/* Navigation Tabs */}
-        <div className="grid grid-cols-3 bg-gray-100 p-1 rounded-xl text-xs sm:text-sm font-medium">
-          <button
-            type="button"
-            onClick={() => setTab('lists')}
-            className={`py-2 rounded-lg transition ${
-              tab === 'lists' ? 'bg-white text-gray-900 shadow-xs' : 'text-gray-500'
-            }`}
-          >
-            My Watchlists ({(profile.publicList?.length || 0) + (profile.privateList?.length || 0)})
-          </button>
+        <div className="grid grid-cols-2 bg-gray-100 p-1 rounded-xl text-xs sm:text-sm font-medium">
           <button
             type="button"
             onClick={() => setTab('preferences')}
@@ -276,7 +232,7 @@ export default function ProfileSettingsModal({
               tab === 'account' ? 'bg-white text-gray-900 shadow-xs' : 'text-gray-500'
             }`}
           >
-            Avatar &amp; Password
+            Profile Photo &amp; Password
           </button>
         </div>
 
@@ -291,126 +247,7 @@ export default function ProfileSettingsModal({
           </div>
         )}
 
-        {/* ==================== TAB 1: PUBLIC & PRIVATE WATCHLISTS ==================== */}
-        {tab === 'lists' && (
-          <div className="space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => setListVisibilityTab('public')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border ${
-                    listVisibilityTab === 'public'
-                      ? 'bg-emerald-600 text-white border-emerald-600'
-                      : 'bg-white text-gray-600 border-gray-200'
-                  }`}
-                >
-                  🌐 Public List ({profile.publicList?.length || 0})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setListVisibilityTab('private')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border ${
-                    listVisibilityTab === 'private'
-                      ? 'bg-gray-900 text-white border-gray-900'
-                      : 'bg-white text-gray-600 border-gray-200'
-                  }`}
-                >
-                  🔒 Private List ({profile.privateList?.length || 0})
-                </button>
-              </div>
-
-              <input
-                type="text"
-                value={listFilterQuery}
-                onChange={(e) => setListFilterQuery(e.target.value)}
-                placeholder="Filter by title, category, or tag (e.g. rewatch)..."
-                className="bg-white border border-gray-300 rounded-lg px-3 py-1.5 text-xs w-full sm:w-64"
-              />
-            </div>
-
-            {filteredEntries.length === 0 ? (
-              <div className="border border-dashed border-gray-300 rounded-xl p-8 text-center text-xs text-gray-500">
-                No entries in your {listVisibilityTab} list matching this filter.
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {filteredEntries.map((entry) => (
-                  <div
-                    key={entry._id}
-                    className="border border-gray-200 rounded-xl p-4 flex flex-col justify-between space-y-3 hover:border-blue-300 transition"
-                  >
-                    <div
-                      onClick={() => {
-                        onClose();
-                        onOpenMediaDetail(entry.media._id);
-                      }}
-                      className="cursor-pointer space-y-1.5"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded bg-gray-100 text-gray-600">
-                          {TYPE_LABELS[entry.media.type]} • {STATUS_LABELS[entry.watchStatus]}
-                        </span>
-                        <span className="text-xs font-bold text-amber-600">
-                          ★ {entry.personalRating.toFixed(1)}/10
-                        </span>
-                      </div>
-
-                      <h4 className="font-bold text-gray-900 text-sm hover:text-blue-600">
-                        {entry.media.title}
-                      </h4>
-
-                      {entry.personalReview && (
-                        <p className="text-xs text-gray-600 line-clamp-2">{entry.personalReview}</p>
-                      )}
-
-                      <div className="flex flex-wrap gap-1 pt-1">
-                        {entry.categories?.map((c) => (
-                          <span
-                            key={c}
-                            className="text-[10px] bg-amber-50 text-amber-800 px-2 py-0.5 rounded"
-                          >
-                            {c}
-                          </span>
-                        ))}
-                        {entry.tags?.map((t) => (
-                          <span
-                            key={t}
-                            className="text-[10px] bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded"
-                          >
-                            #{t}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="flex items-center justify-between pt-2 border-t border-gray-100 text-xs">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onClose();
-                          onOpenMediaDetail(entry.media._id);
-                        }}
-                        className="text-blue-600 font-semibold hover:underline"
-                      >
-                        Edit Rating / Review
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveEntry(entry._id)}
-                        className="text-red-500 hover:text-red-700"
-                      >
-                        Remove
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* ==================== TAB 2: TASTE PREFERENCES ==================== */}
+        {/* TAB 1: TASTE PREFERENCES */}
         {tab === 'preferences' && (
           <form onSubmit={handleSavePreferences} className="space-y-4">
             <p className="text-xs text-gray-500">
@@ -420,7 +257,7 @@ export default function ProfileSettingsModal({
 
             <ChipAutocomplete
               label="Preferred Languages"
-              placeholder="Search and add languages..."
+              placeholder="Search and add languages (Telugu, English, Japanese...)"
               options={LANGUAGE_PRESETS}
               selected={prefLanguages}
               onChange={setPrefLanguages}
@@ -458,7 +295,7 @@ export default function ProfileSettingsModal({
           </form>
         )}
 
-        {/* ==================== TAB 3: AVATAR & PASSWORD ==================== */}
+        {/* TAB 2: AVATAR & PASSWORD */}
         {tab === 'account' && (
           <div className="space-y-6">
             <div className="bg-gray-50 border border-gray-200 rounded-xl p-4 space-y-3">
@@ -490,6 +327,7 @@ export default function ProfileSettingsModal({
                 <input
                   type="password"
                   required
+                  autoComplete="current-password"
                   value={currentPassword}
                   onChange={(e) => setCurrentPassword(e.target.value)}
                   placeholder="Current password"
@@ -498,6 +336,7 @@ export default function ProfileSettingsModal({
                 <input
                   type="password"
                   required
+                  autoComplete="new-password"
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
                   placeholder="New password (A-Z, a-z, 0-9, #@$*)"
