@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import ChipAutocomplete from './ChipAutocomplete';
 import { extractYouTubeVideoId } from './AddMediaModal';
 import {
@@ -11,6 +11,7 @@ import {
   MediaType,
   SOURCE_PRESETS,
   SourceLink,
+  STATUS_LABELS,
   TAG_PRESETS,
   TYPE_LABELS,
   UserProfile,
@@ -18,7 +19,9 @@ import {
   WatchStatus,
 } from '@/data/presets';
 
-const API = process.env.NEXT_PUBLIC_API_URL;
+const API = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000').replace(/\/$/, '');
+
+type ReviewSortKey = 'latest' | 'oldest' | 'worth' | 'worst';
 
 interface MediaDetailModalProps {
   mediaId: string | null;
@@ -49,7 +52,15 @@ export default function MediaDetailModal({
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
 
-  // Personal Watchlist / Review Editor state
+  // Mobile View Tab ('info' | 'reviews')
+  const [mobileTab, setMobileTab] = useState<'info' | 'reviews'>('info');
+
+  // Review Section Controls
+  const [reviewSort, setReviewSort] = useState<ReviewSortKey>('latest');
+  const [isEditingMyReview, setIsEditingMyReview] = useState(false);
+  const [showAdvancedEntryFields, setShowAdvancedEntryFields] = useState(false);
+
+  // Personal Watchlist / Rating / Review state
   const [watchStatus, setWatchStatus] = useState<WatchStatus>('completed');
   const [visibility, setVisibility] = useState<'public' | 'private'>('public');
   const [personalRating, setPersonalRating] = useState<number>(8);
@@ -73,12 +84,16 @@ export default function MediaDetailModal({
   const [adminPick, setAdminPick] = useState(false);
   const [uploadingAdminBanner, setUploadingAdminBanner] = useState(false);
   const [brokenAvatars, setBrokenAvatars] = useState<Record<string, boolean>>({});
+
   const isAdmin = currentUser?.role === 'admin';
 
   useEffect(() => {
     if (!mediaId) return;
     setLoading(true);
     setAdminMode(false);
+    setMobileTab('info');
+    setIsEditingMyReview(false);
+    setShowAdvancedEntryFields(false);
     setMsg('');
     setErr('');
 
@@ -112,7 +127,7 @@ export default function MediaDetailModal({
       setUserTags(myEntry.tags || []);
       setUserSources(myEntry.sources?.length ? myEntry.sources : []);
     } else if (media) {
-      setWatchStatus('plan_to_watch');
+      setWatchStatus('completed');
       setVisibility('public');
       setPersonalRating(8);
       setPersonalReview('');
@@ -122,15 +137,69 @@ export default function MediaDetailModal({
     }
   }, [myEntry, myVisibility, media]);
 
+  // Identify current user's public review in media.reviews
+  const myPublicReview = useMemo(() => {
+    if (!media?.reviews || !currentUser) return null;
+    const currentId = String((currentUser as { id?: string; _id?: string })._id || (currentUser as { id?: string }).id || '');
+    return (
+      media.reviews.find(
+        (r) =>
+          (currentId && String(r.user) === currentId) ||
+          (currentUser.username && r.username?.toLowerCase() === currentUser.username.toLowerCase())
+      ) || null
+    );
+  }, [media?.reviews, currentUser]);
+
+  // Sort other users' reviews (Latest, Oldest, Worth = highest rating, Worst = lowest rating)
+  const otherSortedReviews = useMemo(() => {
+    if (!media?.reviews) return [];
+    const currentId = String((currentUser as { id?: string; _id?: string })._id || (currentUser as { id?: string }).id || '');
+
+    const filtered = media.reviews.filter((r) => {
+      if (!currentUser) return true;
+      const isMine =
+        (currentId && String(r.user) === currentId) ||
+        (currentUser.username && r.username?.toLowerCase() === currentUser.username.toLowerCase());
+      return !isMine;
+    });
+
+    const withTime = filtered.map((rev, idx) => ({
+      rev,
+      idx,
+      time: rev.updatedAt ? new Date(rev.updatedAt).getTime() : idx,
+      rating: typeof rev.rating === 'number' ? rev.rating : 0,
+    }));
+
+    withTime.sort((a, b) => {
+      if (reviewSort === 'worth') {
+        if (b.rating !== a.rating) return b.rating - a.rating;
+        return b.time - a.time;
+      }
+      if (reviewSort === 'worst') {
+        if (a.rating !== b.rating) return a.rating - b.rating;
+        return b.time - a.time;
+      }
+      if (reviewSort === 'oldest') {
+        return a.time - b.time;
+      }
+      // 'latest'
+      return b.time - a.time;
+    });
+
+    return withTime.map((x) => x.rev);
+  }, [media?.reviews, currentUser, reviewSort]);
+
   if (!mediaId) return null;
+
+  const hasSavedEntry = Boolean(myEntry || myPublicReview);
 
   const refreshDetail = async () => {
     const res = await fetch(`${API}/api/media/${mediaId}`);
     if (res.ok) setMedia(await res.json());
   };
 
-  const handleSaveMyEntry = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSaveMyEntry = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     if (!token) {
       onRequireAuth('Sign in or register to rate, review, and save this title to your list.');
       return;
@@ -182,6 +251,7 @@ export default function MediaDetailModal({
         return;
       }
 
+      setIsEditingMyReview(false);
       setMsg(data.message || 'Saved!');
       await refreshDetail();
       onUpdated(data.message);
@@ -285,30 +355,52 @@ export default function MediaDetailModal({
     }
   };
 
+  const renderUserAvatar = (username: string, avatarUrl?: string) => {
+    if (avatarUrl && !brokenAvatars[username]) {
+      return (
+        <img
+          src={avatarUrl}
+          alt={username}
+          referrerPolicy="no-referrer"
+          onError={() =>
+            setBrokenAvatars((prev) => ({ ...prev, [username]: true }))
+          }
+          className="w-7 h-7 rounded-full object-cover ring-1 ring-gray-300 shrink-0"
+        />
+      );
+    }
+    return (
+      <div className="w-7 h-7 rounded-full bg-blue-600 text-white text-xs font-bold flex items-center justify-center shrink-0">
+        {username?.[0]?.toUpperCase() || '?'}
+      </div>
+    );
+  };
+
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-2.5 sm:p-5 overflow-y-auto"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="relative w-full max-w-3xl bg-white border border-gray-200 rounded-2xl shadow-2xl overflow-hidden my-8 max-h-[90vh] flex flex-col"
+        className="nb-modal relative w-full max-w-5xl bg-white border border-gray-200 rounded-2xl shadow-2xl overflow-hidden my-auto max-h-[92vh] md:h-[86vh] flex flex-col"
       >
-        {/* Top Close & Admin Toggle */}
-        <div className="absolute top-3 right-3 z-10 flex items-center gap-2">
+        {/* Top-Right Floating Controls (Admin Edit + Close) */}
+        <div className="absolute top-3 right-3 z-30 flex items-center gap-2">
           {isAdmin && media && (
             <button
               type="button"
               onClick={() => setAdminMode((prev) => !prev)}
-              className="bg-purple-600 hover:bg-purple-700 text-white text-xs font-semibold px-3 py-1.5 rounded-full shadow"
+              className="bg-purple-600 hover:bg-purple-700 text-white text-xs font-semibold px-3 py-1.5 rounded-full shadow-md cursor-pointer"
             >
-              {adminMode ? 'Exit Admin Edit' : '✎ Admin Edit'}
+              {adminMode ? 'Exit Admin' : '✎ Admin'}
             </button>
           )}
           <button
             type="button"
             onClick={onClose}
-            className="bg-white/90 hover:bg-white text-gray-800 w-8 h-8 rounded-full shadow flex items-center justify-center font-bold"
+            aria-label="Close details"
+            className="w-9 h-9 rounded-full bg-black/75 hover:bg-black text-white border border-white/25 backdrop-blur-md shadow-lg flex items-center justify-center text-sm font-bold transition cursor-pointer"
           >
             ✕
           </button>
@@ -317,415 +409,573 @@ export default function MediaDetailModal({
         {loading || !media ? (
           <div className="p-16 text-center text-sm text-gray-500">Loading details...</div>
         ) : (
-          <div className="overflow-y-auto">
-            {/* Banner Header */}
-            <div className="relative h-52 sm:h-64 w-full bg-gradient-to-r from-slate-800 to-blue-900">
-              {media.bannerUrl && (
-                <img
-                  src={media.bannerUrl}
-                  alt={media.title}
-                  className="w-full h-full object-cover"
-                />
-              )}
-              <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent" />
-              <div className="absolute bottom-4 left-6 right-6 text-white space-y-1.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-[11px] uppercase tracking-wider font-bold px-2.5 py-0.5 rounded bg-blue-600">
-                    {TYPE_LABELS[media.type]}
-                  </span>
-                  {media.releaseYear && (
-                    <span className="text-xs bg-white/20 px-2 py-0.5 rounded">
-                      {media.releaseYear}
-                    </span>
-                  )}
-                  {media.countryOfOrigin && (
-                    <span className="text-xs bg-white/20 px-2 py-0.5 rounded">
-                      {media.countryOfOrigin}
-                    </span>
-                  )}
-                  {media.isAdminPick && (
-                    <span className="text-xs font-semibold bg-purple-600 px-2.5 py-0.5 rounded-full">
-                      ★ Admin Pick
-                    </span>
-                  )}
-                </div>
+          /* Two-column split on Desktop/Tablet (md:grid-cols-12); stacked + tab switcher on Mobile */
+          <div className="flex-1 min-h-0 flex flex-col md:grid md:grid-cols-12 overflow-y-auto md:overflow-hidden">
+            {/* ================================================================ */}
+            {/* LEFT SECTION: STICKY POSTER + INFO & DIRECT RATING/SAVE          */}
+            {/* ================================================================ */}
+            <div className="md:col-span-5 md:border-r md:border-gray-200 flex flex-col md:h-full md:overflow-y-auto">
+              {/* Sticky Poster Banner */}
+              <div className="sticky top-0 z-20 shrink-0 relative h-48 sm:h-56 w-full bg-gradient-to-br from-slate-900 via-indigo-950 to-purple-950 overflow-hidden">
+                {media.bannerUrl && (
+                  <img
+                    src={media.bannerUrl}
+                    alt={media.title}
+                    className="w-full h-full object-cover"
+                  />
+                )}
+                <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/35 to-black/15" />
 
-                <div className="flex flex-wrap items-end justify-between gap-2">
-                  <h2 className="text-2xl sm:text-3xl font-extrabold">{media.title}</h2>
-                  <div className="bg-black/60 backdrop-blur-xs px-3 py-1.5 rounded-xl border border-white/15 text-right">
-                    <span className="text-amber-400 font-extrabold text-lg">
-                      ★ {media.averageRating > 0 ? media.averageRating.toFixed(1) : 'N/A'}
+                <div className="absolute bottom-3.5 left-4 right-4 text-white space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[10px] uppercase tracking-wider font-bold px-2 py-0.5 rounded bg-blue-600">
+                      {TYPE_LABELS[media.type]}
                     </span>
-                    <span className="text-xs text-gray-300 ml-1">
-                      ({media.totalRatings} {media.totalRatings === 1 ? 'rating' : 'ratings'})
-                    </span>
+                    {media.releaseYear && (
+                      <span className="text-[11px] bg-white/20 backdrop-blur-xs px-2 py-0.5 rounded">
+                        {media.releaseYear}
+                      </span>
+                    )}
+                    {media.countryOfOrigin && (
+                      <span className="text-[11px] bg-white/20 backdrop-blur-xs px-2 py-0.5 rounded">
+                        {media.countryOfOrigin}
+                      </span>
+                    )}
+                    {media.isAdminPick && (
+                      <span className="text-[10px] font-semibold bg-purple-600 px-2 py-0.5 rounded-full">
+                        ★ Admin Pick
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-end justify-between gap-2">
+                    <h2 className="text-xl sm:text-2xl font-extrabold leading-tight line-clamp-2">
+                      {media.title}
+                    </h2>
+                    <div className="bg-black/70 backdrop-blur-xs px-2.5 py-1 rounded-xl border border-white/15 text-right shrink-0">
+                      <span className="text-amber-400 font-extrabold text-base">
+                        ★ {media.averageRating > 0 ? media.averageRating.toFixed(1) : 'N/A'}
+                      </span>
+                      <span className="block text-[10px] text-gray-300">
+                        {media.totalRatings} {media.totalRatings === 1 ? 'rating' : 'ratings'}
+                      </span>
+                    </div>
                   </div>
                 </div>
               </div>
-            </div>
 
-            <div className="p-6 space-y-6">
-              {msg && (
-                <div className="bg-green-50 border border-green-200 text-green-700 text-xs p-3 rounded-lg">
-                  {msg}
+              {/* Mobile-Only Info vs Reviews Tab Bar */}
+              <div className="md:hidden sticky top-48 sm:top-56 z-20 bg-white border-b border-gray-200 px-4 py-2">
+                <div className="grid grid-cols-2 bg-gray-100 p-1 rounded-xl text-xs font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setMobileTab('info')}
+                    className={`py-1.5 rounded-lg transition ${
+                      mobileTab === 'info' ? 'bg-white text-gray-900 shadow-xs' : 'text-gray-500'
+                    }`}
+                  >
+                    Info &amp; Rate
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMobileTab('reviews')}
+                    className={`py-1.5 rounded-lg transition ${
+                      mobileTab === 'reviews' ? 'bg-white text-gray-900 shadow-xs' : 'text-gray-500'
+                    }`}
+                  >
+                    Reviews ({media.reviews?.length || 0})
+                  </button>
                 </div>
-              )}
-              {err && (
-                <div className="bg-red-50 border border-red-200 text-red-600 text-xs p-3 rounded-lg">
-                  {err}
-                </div>
-              )}
+              </div>
 
-              {/* ADMIN FULL EDIT FORM */}
-              {adminMode && isAdmin ? (
-                <form
-                  onSubmit={handleAdminSave}
-                  className="bg-purple-50/70 border border-purple-200 rounded-2xl p-5 space-y-4"
-                >
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-sm font-bold text-purple-900">
-                      Admin Master Catalog Editor
-                    </h3>
-                    <label className="flex items-center gap-2 text-xs font-semibold text-purple-900">
-                      <input
-                        type="checkbox"
-                        checked={adminPick}
-                        onChange={(e) => setAdminPick(e.target.checked)}
-                      />
-                      Feature as Admin Pick
-                    </label>
+              {/* Left Section Scrollable Info & Direct Rating/Save Box */}
+              <div
+                className={`p-4 sm:p-5 space-y-4 ${
+                  mobileTab === 'reviews' ? 'hidden md:block' : 'block'
+                }`}
+              >
+                {msg && (
+                  <div className="bg-emerald-500/15 border border-emerald-500/30 text-emerald-500 text-xs font-medium p-2.5 rounded-xl">
+                    {msg}
                   </div>
+                )}
+                {err && (
+                  <div className="bg-red-500/15 border border-red-500/30 text-red-500 text-xs font-medium p-2.5 rounded-xl">
+                    {err}
+                  </div>
+                )}
 
-                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-                    <div className="sm:col-span-6">
-                      <label className="block text-xs font-medium text-gray-700 mb-1">Title</label>
+                {adminMode && isAdmin ? (
+                  /* ADMIN MASTER EDIT FORM */
+                  <form
+                    onSubmit={handleAdminSave}
+                    className="bg-purple-50/70 border border-purple-200 rounded-2xl p-4 space-y-3.5"
+                  >
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-purple-900">
+                        Admin Catalog Editor
+                      </h3>
+                      <label className="flex items-center gap-1.5 text-xs font-semibold text-purple-900">
+                        <input
+                          type="checkbox"
+                          checked={adminPick}
+                          onChange={(e) => setAdminPick(e.target.checked)}
+                        />
+                        Admin Pick
+                      </label>
+                    </div>
+
+                    <div className="space-y-2.5">
                       <input
                         type="text"
                         required
                         value={adminTitle}
                         onChange={(e) => setAdminTitle(e.target.value)}
-                        className="w-full bg-white border border-gray-300 rounded-lg px-3 py-2 text-sm"
+                        placeholder="Title"
+                        className="w-full bg-white border border-gray-300 rounded-lg px-3 py-1.5 text-xs"
                       />
+                      <div className="grid grid-cols-2 gap-2">
+                        <select
+                          value={adminType}
+                          onChange={(e) => setAdminType(e.target.value as MediaType)}
+                          className="w-full bg-white border border-gray-300 rounded-lg px-2.5 py-1.5 text-xs"
+                        >
+                          <option value="movie">Movie</option>
+                          <option value="anime">Anime</option>
+                          <option value="web_series">Web Series</option>
+                        </select>
+                        <input
+                          type="number"
+                          value={adminYear}
+                          onChange={(e) => setAdminYear(e.target.value)}
+                          placeholder="Year"
+                          className="w-full bg-white border border-gray-300 rounded-lg px-2.5 py-1.5 text-xs"
+                        />
+                      </div>
                     </div>
-                    <div className="sm:col-span-3">
-                      <label className="block text-xs font-medium text-gray-700 mb-1">Section</label>
-                      <select
-                        value={adminType}
-                        onChange={(e) => setAdminType(e.target.value as MediaType)}
-                        className="w-full bg-white border border-gray-300 rounded-lg px-3 py-2 text-sm"
-                      >
-                        <option value="movie">Movie</option>
-                        <option value="anime">Anime</option>
-                        <option value="web_series">Web Series</option>
-                      </select>
-                    </div>
-                    <div className="sm:col-span-3">
-                      <label className="block text-xs font-medium text-gray-700 mb-1">Year</label>
-                      <input
-                        type="number"
-                        value={adminYear}
-                        onChange={(e) => setAdminYear(e.target.value)}
-                        className="w-full bg-white border border-gray-300 rounded-lg px-3 py-2 text-sm"
-                      />
-                    </div>
-                  </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <ChipAutocomplete
-                      label="Available Languages"
+                      label="Languages"
                       placeholder="Add languages..."
                       options={LANGUAGE_PRESETS}
                       selected={adminLanguages}
                       onChange={setAdminLanguages}
                     />
                     <ChipAutocomplete
-                      label="Country of Origin"
-                      placeholder="Select country..."
+                      label="Country"
+                      placeholder="Country..."
                       options={COUNTRY_PRESETS}
                       selected={adminCountry}
                       onChange={setAdminCountry}
                       singleSelect
                       chipColor="emerald"
                     />
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <ChipAutocomplete
-                      label="Master Categories"
-                      placeholder="Add categories..."
+                      label="Categories"
+                      placeholder="Categories..."
                       options={CATEGORY_PRESETS}
                       selected={adminCategories}
                       onChange={setAdminCategories}
                       chipColor="amber"
                     />
                     <ChipAutocomplete
-                      label="Master Tags"
-                      placeholder="Add tags..."
+                      label="Tags"
+                      placeholder="Tags..."
                       options={TAG_PRESETS}
                       selected={adminTags}
                       onChange={setAdminTags}
                       lowercase
                       chipColor="indigo"
                     />
-                  </div>
 
-                  <div className="space-y-2">
-                    <label className="block text-xs font-medium text-gray-700">
-                      YouTube Link or Cloudinary Banner Upload
-                    </label>
-                    <input
-                      type="url"
-                      value={adminBannerUrl}
-                      onChange={(e) => {
-                        setAdminBannerUrl(e.target.value);
-                        setAdminBannerPublicId('');
-                      }}
-                      placeholder="https://www.youtube.com/watch?v=..."
-                      className="w-full bg-white border border-gray-300 rounded-lg px-3 py-2 text-xs"
-                    />
-                    <input
-                      type="file"
-                      accept="image/*"
-                      onChange={handleAdminBannerFile}
-                      disabled={uploadingAdminBanner}
-                      className="text-xs text-gray-600"
-                    />
-                  </div>
-
-                  <div className="space-y-2">
-                    <div className="flex justify-between">
-                      <label className="text-xs font-medium text-gray-700">
-                        Available Watch Platforms (Links allowed only for YouTube)
+                    <div className="space-y-1.5">
+                      <label className="block text-xs font-medium text-gray-700">
+                        YouTube URL or Banner Image
                       </label>
+                      <input
+                        type="url"
+                        value={adminBannerUrl}
+                        onChange={(e) => {
+                          setAdminBannerUrl(e.target.value);
+                          setAdminBannerPublicId('');
+                        }}
+                        placeholder="https://www.youtube.com/watch?v=..."
+                        className="w-full bg-white border border-gray-300 rounded-lg px-2.5 py-1.5 text-xs"
+                      />
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={handleAdminBannerFile}
+                        disabled={uploadingAdminBanner}
+                        className="text-xs text-gray-600"
+                      />
+                    </div>
+
+                    <div className="flex items-center justify-between pt-2">
                       <button
                         type="button"
-                        onClick={() =>
-                          setAdminSources((prev) => [...prev, { name: '', url: '' }])
-                        }
-                        className="text-xs font-semibold text-purple-700"
+                        onClick={handleAdminDelete}
+                        className="text-xs font-semibold text-red-600 hover:underline"
                       >
-                        + Add Platform
+                        Delete Title
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={saving || uploadingAdminBanner}
+                        className="bg-purple-600 hover:bg-purple-700 text-white text-xs font-semibold px-3.5 py-1.5 rounded-lg"
+                      >
+                        {saving ? 'Saving...' : 'Publish'}
                       </button>
                     </div>
-                    {adminSources.map((src, i) => {
-                      const isYt = src.name.trim().toLowerCase() === 'youtube';
-                      return (
-                        <div key={i} className="grid grid-cols-12 gap-2">
-                          <input
-                            type="text"
-                            list="detail-source-presets"
-                            value={src.name}
-                            onChange={(e) =>
-                              setAdminSources((prev) =>
-                                prev.map((item, idx) =>
-                                  idx === i
-                                    ? {
-                                        name: e.target.value,
-                                        url:
-                                          e.target.value.trim().toLowerCase() === 'youtube'
-                                            ? item.url
-                                            : '',
-                                      }
-                                    : item
-                                )
-                              )
-                            }
-                            placeholder="Platform"
-                            className={`${
-                              isYt ? 'col-span-5' : 'col-span-11'
-                            } bg-white border border-gray-300 rounded-lg px-2.5 py-1.5 text-xs`}
-                          />
-                          {isYt && (
-                            <input
-                              type="url"
-                              value={src.url}
-                              onChange={(e) =>
-                                setAdminSources((prev) =>
-                                  prev.map((item, idx) =>
-                                    idx === i ? { ...item, url: e.target.value } : item
-                                  )
-                                )
-                              }
-                              placeholder="YouTube URL"
-                              className="col-span-6 bg-white border border-gray-300 rounded-lg px-2.5 py-1.5 text-xs"
-                            />
-                          )}
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setAdminSources((prev) => prev.filter((_, idx) => idx !== i))
-                            }
-                            className="col-span-1 text-red-500 font-bold"
+                  </form>
+                ) : (
+                  <>
+                    {/* Metadata Chips: Languages, Categories, Tags */}
+                    <div className="space-y-2.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] font-semibold text-gray-500">Languages:</span>
+                        {media.languages?.map((lang) => (
+                          <span
+                            key={lang}
+                            className="text-[11px] font-medium bg-blue-50 text-blue-700 px-2 py-0.5 rounded-full"
                           >
-                            ×
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
+                            {lang}
+                          </span>
+                        ))}
+                      </div>
 
-                  <div className="flex items-center justify-between pt-2">
-                    <button
-                      type="button"
-                      onClick={handleAdminDelete}
-                      className="text-xs font-semibold text-red-600 hover:underline"
-                    >
-                      Delete Title Permanently
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={saving || uploadingAdminBanner}
-                      className="bg-purple-600 hover:bg-purple-700 text-white text-xs font-semibold px-4 py-2 rounded-lg"
-                    >
-                      {saving ? 'Saving...' : 'Save Admin Changes'}
-                    </button>
-                  </div>
-                </form>
-              ) : (
-                <>
-                  {/* Languages, Categories & Tags */}
-                  <div className="space-y-3">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-xs font-semibold text-gray-500 mr-1">Languages:</span>
-                      {media.languages?.map((lang) => (
-                        <span
-                          key={lang}
-                          className="text-xs font-medium bg-blue-50 text-blue-700 px-2.5 py-0.5 rounded-full"
-                        >
-                          {lang}
-                        </span>
-                      ))}
+                      {media.categories?.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11px] font-semibold text-gray-500">Genres:</span>
+                          {media.categories.map((cat) => (
+                            <span
+                              key={cat}
+                              className="text-[11px] font-medium bg-amber-50 text-amber-800 px-2 py-0.5 rounded-full"
+                            >
+                              {cat}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {media.tags?.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11px] font-semibold text-gray-500">Tags:</span>
+                          {media.tags.map((t) => (
+                            <span
+                              key={t}
+                              className="text-[11px] bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded-md"
+                            >
+                              #{t}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </div>
 
-                    {media.categories?.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-xs font-semibold text-gray-500 mr-1">
-                          Categories:
-                        </span>
-                        {media.categories.map((cat) => (
-                          <span
-                            key={cat}
-                            className="text-xs font-medium bg-amber-50 text-amber-800 px-2.5 py-0.5 rounded-full"
-                          >
-                            {cat}
-                          </span>
-                        ))}
-                      </div>
-                    )}
+                    {/* Legal Where to Watch Platforms */}
+                    <div className="bg-gray-50 border border-gray-200 rounded-xl p-3 space-y-1.5">
+                      <h3 className="text-[10px] font-bold uppercase tracking-wider text-gray-500">
+                        Available On
+                      </h3>
+                      {media.sources?.length > 0 ? (
+                        <div className="flex flex-wrap gap-1.5">
+                          {media.sources.map((src, i) => {
+                            const isSafeYouTube =
+                              src.url && Boolean(extractYouTubeVideoId(src.url));
+                            return isSafeYouTube ? (
+                              <a
+                                key={i}
+                                href={src.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-[11px] font-semibold bg-red-500/15 border border-red-500/30 hover:bg-red-500/25 text-red-500 px-2.5 py-1 rounded-lg transition"
+                              >
+                                <span>▶ {src.name}</span>
+                                <span className="text-[9px]">↗</span>
+                              </a>
+                            ) : (
+                              <span
+                                key={i}
+                                className="text-[11px] font-semibold bg-white border border-gray-200 text-gray-800 px-2.5 py-1 rounded-lg"
+                              >
+                                {src.name}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <p className="text-[11px] text-gray-400">No platforms listed yet.</p>
+                      )}
+                    </div>
 
-                    {media.tags?.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-xs font-semibold text-gray-500 mr-1">Tags:</span>
-                        {media.tags.map((t) => (
-                          <span
-                            key={t}
-                            className="text-xs bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded-md"
-                          >
-                            #{t}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
+                    {/* Direct User Rating & Watchlist Save Box */}
+                    <form
+                      onSubmit={handleSaveMyEntry}
+                      className="bg-blue-50/50 border border-blue-100 rounded-2xl p-3.5 space-y-3"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-xs font-bold text-gray-900">
+                          {hasSavedEntry ? 'Your Watchlist & Rating' : 'Rate & Save to List'}
+                        </h3>
 
-                  {/* Legal Available Platforms & YouTube Watch Links */}
-                  <div className="bg-gray-50 border border-gray-200 rounded-xl p-4 space-y-2">
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-gray-500">
-                      Available On
-                    </h3>
-                    {media.sources?.length > 0 ? (
-                      <div className="flex flex-wrap gap-2">
-                        {media.sources.map((src, i) => {
-                          const isSafeYouTube =
-                            src.url && Boolean(extractYouTubeVideoId(src.url));
-                          return isSafeYouTube ? (
-                            <a
-                              key={i}
-                              href={src.url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1.5 text-xs font-semibold bg-red-50 border border-red-200 hover:bg-red-100 text-red-700 px-3 py-1.5 rounded-lg transition"
-                            >
-                              <span>▶ Watch on {src.name}</span>
-                              <span className="text-[10px]">↗</span>
-                            </a>
-                          ) : (
-                            <span
-                              key={i}
-                              className="text-xs font-semibold bg-white border border-gray-200 text-gray-800 px-3 py-1.5 rounded-lg"
-                            >
-                              {src.name}
+                        <div className="flex items-center gap-1.5 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => setVisibility('public')}
+                            className={`px-2 py-0.5 rounded-full font-semibold cursor-pointer ${
+                              visibility === 'public'
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-white text-gray-600 border border-gray-200'
+                            }`}
+                          >
+                            🌐 Public
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setVisibility('private')}
+                            className={`px-2 py-0.5 rounded-full font-semibold cursor-pointer ${
+                              visibility === 'private'
+                                ? 'bg-blue-600 text-white'
+                                : 'bg-white text-gray-600 border border-gray-200'
+                            }`}
+                          >
+                            🔒 Private
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Watch Status + Rating Slider */}
+                      <div className="grid grid-cols-2 gap-2.5 items-center">
+                        <div>
+                          <label className="block text-[10px] font-semibold text-gray-500 mb-1">
+                            Status
+                          </label>
+                          <select
+                            value={watchStatus}
+                            onChange={(e) => setWatchStatus(e.target.value as WatchStatus)}
+                            className="w-full bg-white border border-gray-300 rounded-xl px-2.5 py-1.5 text-xs"
+                          >
+                            <option value="plan_to_watch">Plan to Watch</option>
+                            <option value="watching">Watching</option>
+                            <option value="completed">Completed</option>
+                            <option value="dropped">Dropped</option>
+                          </select>
+                        </div>
+
+                        <div>
+                          <div className="flex justify-between text-[11px] font-semibold text-gray-700 mb-1">
+                            <span>Your Rating</span>
+                            <span className="text-amber-500 font-extrabold">
+                              ★ {personalRating.toFixed(1)}/10
                             </span>
-                          );
-                        })}
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={10}
+                            step={0.5}
+                            value={personalRating}
+                            onChange={(e) => setPersonalRating(Number(e.target.value))}
+                            className="w-full accent-blue-600"
+                          />
+                        </div>
                       </div>
-                    ) : (
-                      <p className="text-xs text-gray-400">
-                        No streaming platforms listed yet.
-                      </p>
-                    )}
-                  </div>
-                </>
-              )}
 
-              {/* Personal Watchlist & Editable Rating / Review Box */}
-              <form
-                onSubmit={handleSaveMyEntry}
-                className="bg-blue-50/50 border border-blue-100 rounded-2xl p-4 sm:p-5 space-y-3.5"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-sm font-bold text-gray-900">
-                    {myEntry ? 'Your Watchlist Entry & Review' : 'Add to Your Watchlist & Rate'}
+                      {/* Optional Custom Categories/Tags/Platform Toggle */}
+                      <div>
+                        <button
+                          type="button"
+                          onClick={() => setShowAdvancedEntryFields((p) => !p)}
+                          className="text-[11px] font-semibold text-blue-600 hover:underline"
+                        >
+                          {showAdvancedEntryFields
+                            ? '− Hide personal tags & platform'
+                            : '+ Customize personal tags & platform'}
+                        </button>
+
+                        {showAdvancedEntryFields && (
+                          <div className="mt-2.5 space-y-2.5 pt-2.5 border-t border-gray-200">
+                            <ChipAutocomplete
+                              label="Your Categories"
+                              placeholder="Add categories..."
+                              options={CATEGORY_PRESETS}
+                              selected={userCategories}
+                              onChange={setUserCategories}
+                              chipColor="amber"
+                            />
+                            <ChipAutocomplete
+                              label="Your Tags"
+                              placeholder="Add tags..."
+                              options={TAG_PRESETS}
+                              selected={userTags}
+                              onChange={setUserTags}
+                              lowercase
+                              chipColor="indigo"
+                            />
+                            <div className="space-y-1.5">
+                              <div className="flex items-center justify-between">
+                                <span className="text-[11px] font-medium text-gray-600">
+                                  Platform Watched On
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setUserSources((prev) => [...prev, { name: '', url: '' }])
+                                  }
+                                  className="text-[11px] font-semibold text-blue-600"
+                                >
+                                  + Add
+                                </button>
+                              </div>
+                              <datalist id="detail-source-presets">
+                                {SOURCE_PRESETS.map((src) => (
+                                  <option key={src} value={src} />
+                                ))}
+                              </datalist>
+                              {userSources.map((src, idx) => {
+                                const isYt = src.name.trim().toLowerCase() === 'youtube';
+                                return (
+                                  <div key={idx} className="grid grid-cols-12 gap-1.5 items-center">
+                                    <input
+                                      type="text"
+                                      list="detail-source-presets"
+                                      value={src.name}
+                                      onChange={(e) =>
+                                        setUserSources((prev) =>
+                                          prev.map((item, i) =>
+                                            i === idx
+                                              ? {
+                                                  name: e.target.value,
+                                                  url:
+                                                    e.target.value.trim().toLowerCase() ===
+                                                    'youtube'
+                                                      ? item.url
+                                                      : '',
+                                                }
+                                              : item
+                                          )
+                                        )
+                                      }
+                                      placeholder="Platform"
+                                      className={`${
+                                        isYt ? 'col-span-5' : 'col-span-11'
+                                      } bg-white border border-gray-300 rounded-lg px-2.5 py-1 text-xs`}
+                                    />
+                                    {isYt && (
+                                      <input
+                                        type="url"
+                                        value={src.url}
+                                        onChange={(e) =>
+                                          setUserSources((prev) =>
+                                            prev.map((item, i) =>
+                                              i === idx ? { ...item, url: e.target.value } : item
+                                            )
+                                          )
+                                        }
+                                        placeholder="YouTube URL"
+                                        className="col-span-6 bg-white border border-gray-300 rounded-lg px-2.5 py-1 text-xs"
+                                      />
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setUserSources((prev) =>
+                                          prev.filter((_, i) => i !== idx)
+                                        )
+                                      }
+                                      className="col-span-1 text-gray-400 hover:text-red-500 font-bold"
+                                    >
+                                      ×
+                                    </button>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Save / Update Rating Button */}
+                      <button
+                        type="submit"
+                        disabled={saving}
+                        className="w-full bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold py-2 rounded-xl disabled:opacity-50 transition cursor-pointer"
+                      >
+                        {saving
+                          ? 'Saving...'
+                          : hasSavedEntry
+                            ? 'Update Rating & List'
+                            : '+ Rate & Save to My List'}
+                      </button>
+                    </form>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {/* ================================================================ */}
+            {/* RIGHT SECTION: REVIEWS, WRITE/EDIT INLINE & SORTING              */}
+            {/* ================================================================ */}
+            <div
+              className={`md:col-span-7 flex flex-col md:h-full md:overflow-hidden ${
+                mobileTab === 'info' ? 'hidden md:flex' : 'flex'
+              }`}
+            >
+              {/* Sticky Reviews Header + Sorting Controls (Latest / Oldest / Worth / Worst) */}
+              <div className="px-4 sm:px-6 pt-4 pb-3 md:pt-14 border-b border-gray-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <div>
+                  <h3 className="text-sm sm:text-base font-extrabold text-gray-900">
+                    Reviews &amp; Ratings ({media.reviews?.length || 0})
                   </h3>
-
-                  <div className="flex items-center gap-2 text-xs">
-                    <button
-                      type="button"
-                      onClick={() => setVisibility('public')}
-                      className={`px-2.5 py-1 rounded-full font-medium ${
-                        visibility === 'public'
-                          ? 'bg-emerald-600 text-white'
-                          : 'bg-white text-gray-600 border border-gray-200'
-                      }`}
-                    >
-                      🌐 Public
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setVisibility('private')}
-                      className={`px-2.5 py-1 rounded-full font-medium ${
-                        visibility === 'private'
-                          ? 'bg-gray-900 text-white'
-                          : 'bg-white text-gray-600 border border-gray-200'
-                      }`}
-                    >
-                      🔒 Private
-                    </button>
-                  </div>
+                  <p className="text-[11px] text-gray-500">
+                    Community verdicts sorted by rating or recency
+                  </p>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-medium text-gray-700 mb-1">Status</label>
-                    <select
-                      value={watchStatus}
-                      onChange={(e) => setWatchStatus(e.target.value as WatchStatus)}
-                      className="w-full bg-white border border-gray-300 rounded-xl px-3 py-2 text-xs sm:text-sm"
+                {/* Sort Pills: Latest | Oldest | Worth | Worst */}
+                <div className="flex items-center gap-1 bg-gray-100 p-1 rounded-xl text-[11px] font-semibold">
+                  {(
+                    [
+                      { id: 'latest', label: 'Latest' },
+                      { id: 'oldest', label: 'Oldest' },
+                      { id: 'worth', label: 'Worth ★' },
+                      { id: 'worst', label: 'Worst' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setReviewSort(opt.id)}
+                      className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                        reviewSort === opt.id
+                          ? 'bg-blue-600 text-white shadow-xs'
+                          : 'text-gray-600 hover:text-gray-900'
+                      }`}
                     >
-                      <option value="plan_to_watch">Plan to Watch</option>
-                      <option value="watching">Watching</option>
-                      <option value="completed">Completed</option>
-                      <option value="dropped">Dropped</option>
-                    </select>
-                  </div>
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
-                  <div>
-                    <div className="flex justify-between text-xs font-medium text-gray-700 mb-1">
-                      <span>Your Rating</span>
-                      <span className="text-amber-600 font-bold">
+              {/* Scrollable Reviews Feed */}
+              <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-3.5">
+                {/* 1. WRITE REVIEW COMPOSER (Shown ONLY when user hasn't saved/reviewed yet) */}
+                {!hasSavedEntry && (
+                  <form
+                    onSubmit={handleSaveMyEntry}
+                    className="bg-blue-50/50 border border-blue-100 rounded-2xl p-4 space-y-3"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-gray-900">
+                        Write a Review &amp; Rate
+                      </span>
+                      <span className="text-xs font-extrabold text-amber-500">
                         ★ {personalRating.toFixed(1)} / 10
                       </span>
                     </div>
+
                     <input
                       type="range"
                       min={0}
@@ -733,173 +983,177 @@ export default function MediaDetailModal({
                       step={0.5}
                       value={personalRating}
                       onChange={(e) => setPersonalRating(Number(e.target.value))}
-                      className="w-full accent-blue-600 mt-2"
+                      className="w-full accent-blue-600"
                     />
-                  </div>
-                </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <ChipAutocomplete
-                    label="Your Categories for This Title"
-                    placeholder="Add personal categories..."
-                    options={CATEGORY_PRESETS}
-                    selected={userCategories}
-                    onChange={setUserCategories}
-                    chipColor="amber"
-                  />
-                  <ChipAutocomplete
-                    label="Your Personal Tags"
-                    placeholder="Add tags (rewatch, favorite...)"
-                    options={TAG_PRESETS}
-                    selected={userTags}
-                    onChange={setUserTags}
-                    lowercase
-                    chipColor="indigo"
-                  />
-                </div>
+                    <textarea
+                      rows={2}
+                      value={personalReview}
+                      onChange={(e) => setPersonalReview(e.target.value)}
+                      placeholder={
+                        currentUser
+                          ? `Share what you thought about ${media.title}...`
+                          : 'Sign in to post your rating and review...'
+                      }
+                      className="w-full bg-white border border-gray-300 rounded-xl px-3 py-2 text-xs sm:text-sm"
+                    />
 
-                {/* Add Platform Name (or YouTube link) */}
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <label className="text-xs font-medium text-gray-700">
-                      Add Where You Watched (Platform Name — Link only for YouTube)
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => setUserSources((prev) => [...prev, { name: '', url: '' }])}
-                      className="text-xs font-semibold text-blue-600 hover:underline"
-                    >
-                      + Add Platform
-                    </button>
-                  </div>
-                  <datalist id="detail-source-presets">
-                    {SOURCE_PRESETS.map((src) => (
-                      <option key={src} value={src} />
-                    ))}
-                  </datalist>
-                  {userSources.map((src, idx) => {
-                    const isYt = src.name.trim().toLowerCase() === 'youtube';
-                    return (
-                      <div key={idx} className="grid grid-cols-12 gap-2 items-center">
-                        <input
-                          type="text"
-                          list="detail-source-presets"
-                          value={src.name}
-                          onChange={(e) =>
-                            setUserSources((prev) =>
-                              prev.map((item, i) =>
-                                i === idx
-                                  ? {
-                                      name: e.target.value,
-                                      url:
-                                        e.target.value.trim().toLowerCase() === 'youtube'
-                                          ? item.url
-                                          : '',
-                                    }
-                                  : item
-                              )
-                            )
-                          }
-                          placeholder="Platform (e.g. Netflix, YouTube)"
-                          className={`${
-                            isYt ? 'col-span-5' : 'col-span-11'
-                          } bg-white border border-gray-300 rounded-lg px-3 py-1.5 text-xs`}
-                        />
-                        {isYt && (
-                          <input
-                            type="url"
-                            value={src.url}
-                            onChange={(e) =>
-                              setUserSources((prev) =>
-                                prev.map((item, i) =>
-                                  i === idx ? { ...item, url: e.target.value } : item
-                                )
-                              )
-                            }
-                            placeholder="https://www.youtube.com/watch?v=..."
-                            className="col-span-6 bg-white border border-gray-300 rounded-lg px-3 py-1.5 text-xs"
-                          />
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-gray-500">
+                        {visibility === 'public'
+                          ? '🌐 Posting publicly to community reviews'
+                          : '🔒 Saving privately to your list'}
+                      </span>
+                      <button
+                        type="submit"
+                        disabled={saving}
+                        className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-4 py-1.5 rounded-xl disabled:opacity-50 transition cursor-pointer"
+                      >
+                        {saving ? 'Posting...' : 'Post Review'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {/* 2. PINNED CURRENT USER REVIEW CARD AT THE TOP (With Edit Button Only for Owner) */}
+                {currentUser && hasSavedEntry && (
+                  <div className="bg-blue-50/60 border-2 border-blue-500/40 rounded-2xl p-4 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        {renderUserAvatar(
+                          currentUser.username,
+                          myPublicReview?.avatarUrl || currentUser.avatar?.url
                         )}
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setUserSources((prev) => prev.filter((_, i) => i !== idx))
-                          }
-                          className="col-span-1 text-gray-400 hover:text-red-500 font-bold"
-                        >
-                          ×
-                        </button>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-xs font-extrabold text-gray-900 truncate">
+                              @{currentUser.username}
+                            </span>
+                            <span className="text-[10px] font-bold bg-blue-600 text-white px-1.5 py-0.5 rounded">
+                              Your Review
+                            </span>
+                            {visibility === 'private' && (
+                              <span className="text-[10px] font-semibold bg-gray-200 text-gray-700 px-1.5 py-0.5 rounded">
+                                🔒 Private
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-[10px] text-gray-500">
+                            {STATUS_LABELS[watchStatus]}
+                          </span>
+                        </div>
                       </div>
-                    );
-                  })}
-                </div>
 
-                <div>
-                  <label className="block text-xs font-medium text-gray-700 mb-1">
-                    Your Review
-                  </label>
-                  <textarea
-                    rows={2}
-                    value={personalReview}
-                    onChange={(e) => setPersonalReview(e.target.value)}
-                    placeholder="Write your thoughts..."
-                    className="w-full bg-white border border-gray-300 rounded-xl px-3 py-2 text-xs sm:text-sm"
-                  />
-                </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="text-xs font-extrabold text-amber-500">
+                          ★ {(myPublicReview?.rating ?? personalRating).toFixed(1)}/10
+                        </span>
+                        {!isEditingMyReview && (
+                          <button
+                            type="button"
+                            onClick={() => setIsEditingMyReview(true)}
+                            className="text-[11px] font-bold bg-white hover:bg-gray-100 text-blue-600 border border-gray-200 px-2.5 py-1 rounded-lg transition cursor-pointer"
+                          >
+                            ✎ Edit
+                          </button>
+                        )}
+                      </div>
+                    </div>
 
-                <div className="flex justify-end">
-                  <button
-                    type="submit"
-                    disabled={saving}
-                    className="bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-semibold px-4 py-2 rounded-xl disabled:opacity-50 transition"
-                  >
-                    {saving ? 'Saving...' : myEntry ? 'Update My Entry' : '+ Save to My List'}
-                  </button>
-                </div>
-              </form>
+                    {isEditingMyReview ? (
+                      <form onSubmit={handleSaveMyEntry} className="space-y-2.5 pt-1">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-semibold text-gray-700">Edit Rating</span>
+                          <span className="font-extrabold text-amber-500">
+                            ★ {personalRating.toFixed(1)} / 10
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={10}
+                          step={0.5}
+                          value={personalRating}
+                          onChange={(e) => setPersonalRating(Number(e.target.value))}
+                          className="w-full accent-blue-600"
+                        />
+                        <textarea
+                          rows={3}
+                          value={personalReview}
+                          onChange={(e) => setPersonalReview(e.target.value)}
+                          placeholder="Write or update your review..."
+                          className="w-full bg-white border border-gray-300 rounded-xl px-3 py-2 text-xs sm:text-sm"
+                        />
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsEditingMyReview(false);
+                              setPersonalReview(
+                                myPublicReview?.review ?? myEntry?.personalReview ?? ''
+                              );
+                              setPersonalRating(
+                                myPublicReview?.rating ?? myEntry?.personalRating ?? 8
+                              );
+                            }}
+                            className="px-3 py-1 rounded-lg text-xs font-semibold text-gray-600 hover:bg-gray-100 cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={saving}
+                            className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-3.5 py-1.5 rounded-lg disabled:opacity-50 cursor-pointer"
+                          >
+                            {saving ? 'Saving...' : 'Save Changes'}
+                          </button>
+                        </div>
+                      </form>
+                    ) : (
+                      <>
+                        {(myPublicReview?.review || personalReview) ? (
+                          <p className="text-xs sm:text-sm text-gray-800 leading-relaxed">
+                            {myPublicReview?.review || personalReview}
+                          </p>
+                        ) : (
+                          <p className="text-xs italic text-gray-400">
+                            You rated this title without writing a text review. Click{' '}
+                            <strong>Edit</strong> to add your thoughts.
+                          </p>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
 
-              {/* Public Community Reviews & Ratings List */}
-              <div className="space-y-3">
-                <h3 className="text-sm font-bold text-gray-900">
-                  Community Reviews &amp; Ratings ({media.reviews?.length || 0})
-                </h3>
-
-                {media.reviews?.length === 0 ? (
-                  <p className="text-xs text-gray-500">
-                    No public reviews yet. Be the first to share your rating!
-                  </p>
+                {/* 3. OTHER COMMUNITY REVIEWS LIST */}
+                {otherSortedReviews.length === 0 && !hasSavedEntry ? (
+                  <div className="bg-gray-50 border border-dashed border-gray-200 rounded-2xl p-8 text-center">
+                    <p className="text-xs sm:text-sm font-semibold text-gray-600">
+                      No reviews yet for {media.title}.
+                    </p>
+                    <p className="text-xs text-gray-400 mt-1">
+                      Be the first to rate and share your verdict above!
+                    </p>
+                  </div>
                 ) : (
                   <div className="space-y-2.5">
-                    {media.reviews.map((rev, idx) => (
+                    {otherSortedReviews.map((rev, idx) => (
                       <div
-                        key={idx}
+                        key={`${rev.username}-${idx}`}
                         className="bg-gray-50 border border-gray-200 rounded-xl p-3.5 space-y-1.5"
                       >
-                        <div className="flex items-center justify-between">
+                        <div className="flex items-center justify-between gap-2">
                           <button
                             type="button"
                             onClick={() => {
                               onClose();
                               onSelectUser?.(rev.username);
                             }}
-                            className="group/user flex items-center gap-2 text-left hover:opacity-85 transition"
+                            className="group/user flex items-center gap-2 text-left hover:opacity-85 transition cursor-pointer"
                             title={`View @${rev.username}'s public watchlist`}
                           >
-                            {rev.avatarUrl && !brokenAvatars[rev.username] ? (
-                                <img
-                                    src={rev.avatarUrl}
-                                    alt={rev.username}
-                                    referrerPolicy="no-referrer"
-                                    onError={() =>
-                                    setBrokenAvatars((prev) => ({ ...prev, [rev.username]: true }))
-                                    }
-                                    className="w-6 h-6 rounded-full object-cover ring-1 ring-gray-200 group-hover/user:ring-blue-500"
-                                />
-                                ) : (
-                                <div className="w-6 h-6 rounded-full bg-blue-100 text-blue-700 text-xs font-bold flex items-center justify-center group-hover/user:bg-blue-600 group-hover/user:text-white transition">
-                                    {rev.username?.[0]?.toUpperCase()}
-                                </div>
-                                )}
+                            {renderUserAvatar(rev.username, rev.avatarUrl)}
                             <span className="text-xs font-bold text-gray-900 group-hover/user:text-blue-600 group-hover/user:underline">
                               @{rev.username}
                             </span>
@@ -907,15 +1161,26 @@ export default function MediaDetailModal({
                               View list →
                             </span>
                           </button>
+
                           {rev.rating > 0 && (
-                            <span className="text-xs font-bold text-amber-600">
+                            <span
+                              className={`text-xs font-extrabold px-2 py-0.5 rounded-md ${
+                                rev.rating >= 7.5
+                                  ? 'bg-emerald-500/15 text-emerald-500'
+                                  : rev.rating <= 4.5
+                                    ? 'bg-red-500/15 text-red-500'
+                                    : 'text-amber-500'
+                              }`}
+                            >
                               ★ {rev.rating.toFixed(1)}/10
                             </span>
                           )}
                         </div>
 
                         {rev.review && (
-                          <p className="text-xs text-gray-700 leading-relaxed">{rev.review}</p>
+                          <p className="text-xs sm:text-[13px] text-gray-700 leading-relaxed">
+                            {rev.review}
+                          </p>
                         )}
 
                         {(rev.categories?.length > 0 || rev.tags?.length > 0) && (

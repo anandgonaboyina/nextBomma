@@ -1,19 +1,21 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import ChipAutocomplete from './ChipAutocomplete';
 import {
   CATEGORY_PRESETS,
   COUNTRY_PRESETS,
   LANGUAGE_PRESETS,
+  MediaItem,
   MediaType,
   SOURCE_PRESETS,
   SourceLink,
   TAG_PRESETS,
+  TYPE_LABELS,
   WatchStatus,
 } from '@/data/presets';
 
-const API = process.env.NEXT_PUBLIC_API_URL;
+const API = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000').replace(/\/$/, '');
 
 interface AddMediaModalProps {
   isOpen: boolean;
@@ -43,6 +45,10 @@ export default function AddMediaModal({
   onClose,
   onSaved,
 }: AddMediaModalProps) {
+  const [selectedExisting, setSelectedExisting] = useState<MediaItem | null>(null);
+  const [titleMatches, setTitleMatches] = useState<MediaItem[]>([]);
+  const [searchingMatches, setSearchingMatches] = useState(false);
+
   const [title, setTitle] = useState('');
   const [type, setType] = useState<MediaType>('movie');
   const [languages, setLanguages] = useState<string[]>(['English']);
@@ -51,7 +57,7 @@ export default function AddMediaModal({
   const [categories, setCategories] = useState<string[]>([]);
   const [tags, setTags] = useState<string[]>([]);
 
-  // Mandatory YouTube Trailer / Teaser / Movie Link
+  // Mandatory for brand-new titles; optional when linking an existing catalog entry
   const [youtubeUrl, setYoutubeUrl] = useState('');
 
   // Legal Streaming Sources (Name only, URL allowed ONLY for YouTube)
@@ -66,12 +72,76 @@ export default function AddMediaModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
+  // Live duplicate check against existing NextBomma database titles
+  useEffect(() => {
+    if (!isOpen || selectedExisting) {
+      setTitleMatches([]);
+      return;
+    }
+
+    const q = title.trim();
+    if (q.length < 2) {
+      setTitleMatches([]);
+      return;
+    }
+
+    const timer = setTimeout(async () => {
+      setSearchingMatches(true);
+      try {
+        const res = await fetch(
+          `${API}/api/media/discover?search=${encodeURIComponent(q)}&limit=5&page=1`
+        );
+        if (res.ok) {
+          const data = await res.json();
+          setTitleMatches(data.items || []);
+        }
+      } catch {
+        // Ignore silent offline error
+      } finally {
+        setSearchingMatches(false);
+      }
+    }, 250);
+
+    return () => clearTimeout(timer);
+  }, [title, isOpen, selectedExisting]);
+
   if (!isOpen) return null;
 
   const extractedYtId = extractYouTubeVideoId(youtubeUrl);
   const previewThumb = extractedYtId
     ? `https://img.youtube.com/vi/${extractedYtId}/hqdefault.jpg`
-    : '';
+    : selectedExisting?.bannerUrl || '';
+
+  const handleSelectExistingMedia = (item: MediaItem) => {
+    setSelectedExisting(item);
+    setTitle(item.title);
+    setType(item.type);
+    setLanguages(item.languages?.length ? item.languages : ['English']);
+    setReleaseYear(item.releaseYear ? String(item.releaseYear) : '');
+    setCountry(item.countryOfOrigin ? [item.countryOfOrigin] : []);
+    setCategories(item.categories || []);
+    setTags(item.tags || []);
+    setSources(
+      item.sources?.length
+        ? item.sources.map((s) => ({ name: s.name, url: s.url || '' }))
+        : [{ name: '', url: '' }]
+    );
+    const ytSrc = item.sources?.find((s) => extractYouTubeVideoId(s.url || ''));
+    setYoutubeUrl(ytSrc?.url || '');
+    setTitleMatches([]);
+    setError('');
+  };
+
+  const clearExistingSelection = () => {
+    setSelectedExisting(null);
+    setTitle('');
+    setReleaseYear('');
+    setCountry([]);
+    setCategories([]);
+    setTags([]);
+    setYoutubeUrl('');
+    setSources([{ name: '', url: '' }]);
+  };
 
   const updateSource = (idx: number, field: 'name' | 'url', val: string) => {
     setSources((prev) =>
@@ -86,18 +156,19 @@ export default function AddMediaModal({
     );
   };
 
+  const hasValidCover = Boolean(extractedYtId || selectedExisting?.bannerUrl);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) return;
 
-    if (!extractedYtId) {
+    if (!hasValidCover) {
       setError(
-        'Please enter a valid YouTube trailer, teaser, or official movie link to generate the cover image.'
+        'Please select an existing title from suggestions or enter a valid YouTube trailer/movie link.'
       );
       return;
     }
 
-    // Validate any YouTube source links
     for (const src of sources) {
       if (src.name.trim().toLowerCase() === 'youtube' && src.url.trim()) {
         if (!extractYouTubeVideoId(src.url)) {
@@ -125,6 +196,7 @@ export default function AddMediaModal({
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
+          mediaId: selectedExisting?._id || undefined,
           title: title.trim(),
           type,
           languages: languages.length > 0 ? languages : ['English'],
@@ -147,12 +219,7 @@ export default function AddMediaModal({
         return;
       }
 
-      setTitle('');
-      setReleaseYear('');
-      setYoutubeUrl('');
-      setCategories([]);
-      setTags([]);
-      setSources([{ name: '', url: '' }]);
+      clearExistingSelection();
       setPersonalReview('');
       onSaved(data.message || 'Saved to watchlist!');
       onClose();
@@ -166,11 +233,11 @@ export default function AddMediaModal({
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="relative w-full max-w-2xl bg-white border border-gray-200 rounded-2xl shadow-2xl p-6 sm:p-7 space-y-5 my-8 max-h-[90vh] overflow-y-auto"
+        className="nb-modal relative w-full max-w-2xl bg-white border border-gray-200 rounded-2xl shadow-2xl p-6 sm:p-7 space-y-5 my-8 max-h-[90vh] overflow-y-auto"
       >
         <div className="flex items-center justify-between border-b border-gray-100 pb-3">
           <div>
@@ -178,7 +245,7 @@ export default function AddMediaModal({
               Add Movie, Anime, or Web Series
             </h2>
             <p className="text-xs text-gray-500">
-              Paste a YouTube trailer or official video link to auto-generate the cover thumbnail.
+              Pick an existing title from NextBomma to auto-fill, or add a new one with a YouTube link.
             </p>
           </div>
           <button
@@ -193,6 +260,21 @@ export default function AddMediaModal({
         {error && (
           <div className="bg-red-50 border border-red-200 text-red-600 text-xs p-3 rounded-lg">
             {error}
+          </div>
+        )}
+
+        {selectedExisting && (
+          <div className="flex items-center justify-between gap-3 bg-emerald-500/10 border border-emerald-500/30 rounded-xl px-3.5 py-2.5 text-xs">
+            <span className="text-emerald-400 font-semibold">
+              ✓ Auto-filled from existing NextBomma catalog ({TYPE_LABELS[selectedExisting.type]})
+            </span>
+            <button
+              type="button"
+              onClick={clearExistingSelection}
+              className="text-blue-400 hover:underline font-semibold shrink-0"
+            >
+              Clear &amp; enter new
+            </button>
           </div>
         )}
 
@@ -212,6 +294,7 @@ export default function AddMediaModal({
                   <button
                     key={tab.id}
                     type="button"
+                    disabled={Boolean(selectedExisting)}
                     onClick={() => setType(tab.id)}
                     className={`py-1.5 rounded-lg transition ${
                       type === tab.id ? 'bg-white text-gray-900 shadow-xs' : 'text-gray-500'
@@ -244,7 +327,7 @@ export default function AddMediaModal({
                   onClick={() => setVisibility('private')}
                   className={`py-1.5 rounded-lg transition ${
                     visibility === 'private'
-                      ? 'bg-gray-900 text-white shadow-xs'
+                      ? 'bg-blue-600 text-white shadow-xs'
                       : 'text-gray-600'
                   }`}
                 >
@@ -254,18 +337,68 @@ export default function AddMediaModal({
             </div>
           </div>
 
-          {/* Title, Year & Country */}
+          {/* Title (with live DB duplicate matching) + Year + Country */}
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-            <div className="sm:col-span-6">
-              <label className="block text-xs font-medium text-gray-700 mb-1">Title *</label>
+            <div className="relative sm:col-span-6">
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-xs font-medium text-gray-700">Title *</label>
+                {searchingMatches && (
+                  <span className="text-[10px] text-gray-400">Checking catalog...</span>
+                )}
+              </div>
               <input
                 type="text"
                 required
                 value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="e.g. Bommarillu, Solo Leveling, Squid Game"
+                onChange={(e) => {
+                  if (selectedExisting) setSelectedExisting(null);
+                  setTitle(e.target.value);
+                }}
+                placeholder="Type title to search existing or add new..."
                 className="w-full bg-white border border-gray-300 rounded-xl px-3.5 py-2 text-sm focus:outline-none focus:border-blue-600"
               />
+
+              {/* Matching Titles Dropdown from NextBomma Database */}
+              {!selectedExisting && titleMatches.length > 0 && (
+                <div className="absolute z-30 mt-1 w-full bg-white border border-gray-200 rounded-xl shadow-xl overflow-hidden">
+                  <div className="px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider bg-gray-50 text-gray-500 border-b border-gray-100">
+                    Already on NextBomma — Click to auto-fill
+                  </div>
+                  <div className="max-h-52 overflow-y-auto divide-y divide-gray-100">
+                    {titleMatches.map((match) => (
+                      <button
+                        key={match._id}
+                        type="button"
+                        onClick={() => handleSelectExistingMedia(match)}
+                        className="w-full flex items-center gap-2.5 p-2 text-left hover:bg-blue-50 transition"
+                      >
+                        {match.bannerUrl ? (
+                          <img
+                            src={match.bannerUrl}
+                            alt={match.title}
+                            className="w-12 h-8 rounded object-cover shrink-0 bg-gray-800"
+                          />
+                        ) : (
+                          <div className="w-12 h-8 rounded bg-gray-700 shrink-0" />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-bold text-gray-900 truncate">
+                            {match.title}
+                          </p>
+                          <p className="text-[10px] text-gray-500 truncate">
+                            {TYPE_LABELS[match.type]}
+                            {match.releaseYear ? ` • ${match.releaseYear}` : ''}
+                            {match.languages?.length ? ` • ${match.languages.slice(0, 2).join(', ')}` : ''}
+                          </p>
+                        </div>
+                        <span className="text-[11px] font-bold text-amber-500 shrink-0">
+                          ★ {match.averageRating > 0 ? match.averageRating.toFixed(1) : 'New'}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="sm:col-span-2">
@@ -294,17 +427,17 @@ export default function AddMediaModal({
             </div>
           </div>
 
-          {/* Mandatory YouTube Trailer / Teaser / Official Movie Link */}
+          {/* YouTube Trailer / Movie Link (Mandatory only for new titles) */}
           <div className="bg-gray-50 border border-gray-200 rounded-xl p-3.5 space-y-2.5">
             <label className="block text-xs font-semibold text-gray-800">
-              YouTube Trailer / Teaser / Movie Link *{' '}
-              <span className="font-normal text-gray-500">
+              YouTube Trailer / Teaser / Movie Link {selectedExisting ? '(Optional)' : '*'}
+              <span className="font-normal text-gray-500 ml-1">
                 (Auto-grabs thumbnail in background)
               </span>
             </label>
             <input
               type="url"
-              required
+              required={!selectedExisting}
               value={youtubeUrl}
               onChange={(e) => setYoutubeUrl(e.target.value)}
               placeholder="https://www.youtube.com/watch?v=... or https://youtu.be/..."
@@ -312,22 +445,22 @@ export default function AddMediaModal({
             />
 
             {youtubeUrl.trim() && !extractedYtId && (
-              <p className="text-[11px] text-red-600">
+              <p className="text-[11px] text-red-500">
                 Enter a valid YouTube link (youtube.com/watch?v=..., youtu.be/..., or /shorts/...).
               </p>
             )}
 
             {previewThumb && (
               <div className="flex items-center gap-3 pt-1">
-                <div className="relative h-24 w-40 rounded-lg overflow-hidden border border-gray-200 bg-gray-900 shrink-0">
+                <div className="relative h-20 w-36 rounded-lg overflow-hidden border border-gray-200 bg-gray-900 shrink-0">
                   <img
                     src={previewThumb}
-                    alt="YouTube thumbnail preview"
+                    alt="Cover preview"
                     className="w-full h-full object-cover"
                   />
                 </div>
-                <span className="text-xs text-emerald-700 font-medium">
-                  ✓ Thumbnail automatically grabbed from YouTube
+                <span className="text-xs text-emerald-500 font-medium">
+                  ✓ {selectedExisting ? 'Using existing catalog cover image' : 'Thumbnail grabbed from YouTube'}
                 </span>
               </div>
             )}
@@ -449,7 +582,7 @@ export default function AddMediaModal({
             <div>
               <div className="flex justify-between text-xs font-medium text-gray-700 mb-1">
                 <span>Your Personal Rating</span>
-                <span className="text-amber-600 font-bold">
+                <span className="text-amber-500 font-bold">
                   ★ {personalRating.toFixed(1)} / 10
                 </span>
               </div>
@@ -492,7 +625,7 @@ export default function AddMediaModal({
             </button>
             <button
               type="submit"
-              disabled={submitting || !extractedYtId}
+              disabled={submitting || !hasValidCover}
               className="bg-blue-600 hover:bg-blue-700 text-white font-semibold px-5 py-2 rounded-xl text-sm disabled:opacity-50 transition"
             >
               {submitting ? 'Saving...' : 'Save to Watchlist'}

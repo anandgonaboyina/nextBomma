@@ -170,7 +170,7 @@ const handleChangePassword = async (e: React.FormEvent) => {
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="relative w-full max-w-2xl bg-white border border-gray-200 rounded-2xl shadow-2xl p-6 space-y-5 my-8 max-h-[90vh] overflow-y-auto"
+        className="nb-modal relative w-full max-w-2xl bg-white border border-gray-200 rounded-2xl shadow-2xl p-6 space-y-5 my-8 max-h-[90vh] overflow-y-auto"
       >
         {/* Header with Avatar */}
         <div className="flex items-center justify-between border-b border-gray-100 pb-4">

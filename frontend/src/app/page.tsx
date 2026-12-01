@@ -6,6 +6,7 @@ import AddMediaModal from '@/components/AddMediaModal';
 import MediaDetailModal from '@/components/MediaDetailModal';
 import ProfileSettingsModal from '@/components/ProfileSettingsModal';
 import BottomPillNav, { NavTabKey } from '@/components/BottomPillNav';
+import AboutModal from '@/components/AboutModal';
 import {
   MediaItem,
   MediaType,
@@ -61,33 +62,15 @@ interface PublicUserProfileData {
 }
 
 /* ========================================================================== */
-/* THEME + MOTION STYLES (scoped to .nb-root, no Tailwind dark-mode config)    */
+/* THEME + MOTION STYLES (scoped to .nb-root)                                 */
 /* ========================================================================== */
 const THEME_CSS = `
 @import url('https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=DM+Sans:opsz,wght@9..40,400..700&display=swap');
 
 .nb-root{
-  --bg:#f2f3fb; --surface:#ffffff; --surface-2:#f5f6fd; --border:#e1e4f3;
-  --text:#14172b; --muted:#555b7d; --faint:#8b90b0;
-  --accent:#5b4bff; --accent-2:#ff5c8a; --accent-soft:#ecebff; --accent-text:#4033d6;
-  --star:#e08a00; --amber-bg:#fff2d9; --amber-text:#8a5200;
-  --ok-bg:#e0f7ec; --ok-text:#0b7a4b; --danger:#d93a55;
-  --shadow:0 1px 2px rgba(20,23,43,.05),0 10px 28px -14px rgba(20,23,43,.22);
-  --scrim:rgba(14,16,32,.45); --glass:rgba(255,255,255,.78);
-  --taste-a:#e6e4ff; --taste-b:#ffe4ee; --orb-a:#8b7dff; --orb-b:#ff8fb0; --orb-c:#6fd3ff; --orb-op:.5;
   font-family:'DM Sans',system-ui,-apple-system,sans-serif;
   background:var(--bg); color:var(--text);
-  transition:background-color .45s ease,color .45s ease;
-}
-.nb-root[data-theme='dark']{
-  --bg:#0a0c18; --surface:#141833; --surface-2:#1a1f3f; --border:#272d57;
-  --text:#eceefc; --muted:#a4aad1; --faint:#7076a6;
-  --accent:#8b7dff; --accent-2:#ff6f9c; --accent-soft:#252b5f; --accent-text:#bcb5ff;
-  --star:#ffc24d; --amber-bg:#3a2c10; --amber-text:#ffd27a;
-  --ok-bg:#0f3a2a; --ok-text:#6fe3ae; --danger:#ff7a93;
-  --shadow:0 1px 2px rgba(0,0,0,.4),0 14px 34px -14px rgba(0,0,0,.75);
-  --scrim:rgba(3,4,12,.72); --glass:rgba(10,12,24,.78);
-  --taste-a:#191c52; --taste-b:#2c1245; --orb-a:#6a5cff; --orb-b:#d63d7c; --orb-c:#1d8fd1; --orb-op:.42;
+  transition:background-color .4s ease,color .4s ease;
 }
 .nb-root *{ -webkit-tap-highlight-color:transparent; }
 .nb-display{ font-family:'Bricolage Grotesque','DM Sans',system-ui,sans-serif; letter-spacing:-.02em; }
@@ -104,26 +87,27 @@ const THEME_CSS = `
 .nb-ambient i:nth-child(3){ width:34vmax; height:34vmax; left:30vw; bottom:-20vmax; background:var(--orb-c); animation:nb-drift 38s ease-in-out infinite alternate; }
 
 /* surfaces */
-.nb-panel{ background:var(--surface); border:1px solid var(--border); border-radius:22px; box-shadow:var(--shadow); transition:background-color .45s,border-color .45s; }
+.nb-panel{ background:var(--surface); border:1px solid var(--border); border-radius:22px; box-shadow:var(--shadow); transition:background-color .4s,border-color .4s; }
 .nb-glass{ background:var(--glass); backdrop-filter:blur(16px) saturate(1.4); -webkit-backdrop-filter:blur(16px) saturate(1.4); border-bottom:1px solid var(--border); }
 .nb-divider{ border-top:1px solid var(--border); }
 
 /* inputs & buttons */
-.nb-input{ width:100%; background:var(--surface-2); border:1px solid var(--border); color:var(--text); border-radius:14px; padding:.62rem .95rem; font-size:14px; outline:none; transition:border-color .2s, box-shadow .2s, background-color .2s; }
+.nb-input{ width:100%; background:var(--surface-2); border:1px solid var(--border); color:var(--text); border-radius:14px; padding:.6rem .9rem; font-size:14px; outline:none; transition:border-color .2s, box-shadow .2s, background-color .2s; }
 .nb-input::placeholder{ color:var(--faint); }
 .nb-input:focus{ border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft); }
 .nb-input option{ background:var(--surface); color:var(--text); }
 .nb-root input[type='range']{ accent-color:var(--accent); }
-.nb-btn{ display:inline-flex; align-items:center; justify-content:center; gap:.4rem; border-radius:14px; font-weight:600; font-size:13px; padding:.6rem 1rem; transition:transform .15s, background-color .2s, border-color .2s, opacity .2s; cursor:pointer; }
+.nb-btn{ display:inline-flex; align-items:center; justify-content:center; gap:.4rem; border-radius:14px; font-weight:600; font-size:13px; padding:.55rem .95rem; transition:transform .15s, background-color .2s, border-color .2s, opacity .2s; cursor:pointer; }
 .nb-btn:active{ transform:scale(.96); }
 .nb-btn:disabled{ opacity:.4; cursor:not-allowed; }
 .nb-btn-primary{ background:var(--accent); color:#fff; box-shadow:0 8px 20px -10px var(--accent); }
 .nb-btn-primary:hover{ filter:brightness(1.08); }
 .nb-btn-ghost{ background:var(--surface-2); color:var(--text); border:1px solid var(--border); }
 .nb-btn-ghost:hover{ border-color:var(--accent); }
-.nb-icon-btn{ width:40px; height:40px; border-radius:50%; display:grid; place-items:center; background:var(--surface-2); border:1px solid var(--border); color:var(--text); transition:transform .2s, border-color .2s; cursor:pointer; }
+.nb-icon-btn{ width:34px; height:34px; border-radius:50%; display:grid; place-items:center; background:var(--surface-2); border:1px solid var(--border); color:var(--text); transition:transform .2s, border-color .2s; cursor:pointer; }
+@media (min-width:640px){ .nb-icon-btn{ width:38px; height:38px; } }
 .nb-icon-btn:hover{ border-color:var(--accent); transform:rotate(14deg); }
-.nb-icon-btn svg{ animation:nb-spin-in .5s cubic-bezier(.2,.8,.2,1); }
+.nb-icon-btn svg{ animation:nb-spin-in .45s cubic-bezier(.2,.8,.2,1); }
 
 /* chips */
 .nb-chip{ display:inline-flex; align-items:center; gap:.3rem; flex-shrink:0; white-space:nowrap; padding:.34rem .8rem; border-radius:999px; font-size:12.5px; font-weight:600; border:1px solid var(--border); background:var(--surface); color:var(--muted); transition:background-color .2s, color .2s, border-color .2s, transform .15s; cursor:pointer; }
@@ -137,14 +121,15 @@ const THEME_CSS = `
 .nb-pill-ok{ background:var(--ok-bg); color:var(--ok-text); }
 
 /* segmented control with sliding indicator */
-.nb-seg{ position:relative; display:grid; grid-template-columns:repeat(4,1fr); padding:4px; border-radius:16px; background:var(--surface-2); border:1px solid var(--border); }
-.nb-seg-ind{ position:absolute; top:4px; bottom:4px; left:4px; width:calc((100% - 8px) / 4); border-radius:12px; background:var(--surface); box-shadow:var(--shadow); transition:transform .38s cubic-bezier(.3,1.3,.5,1); }
-.nb-seg button{ position:relative; z-index:1; padding:.45rem .9rem; font-size:13px; font-weight:600; color:var(--muted); border-radius:12px; transition:color .2s; white-space:nowrap; }
+.nb-seg{ position:relative; display:grid; grid-template-columns:repeat(4,1fr); padding:3px; border-radius:14px; background:var(--surface-2); border:1px solid var(--border); }
+.nb-seg-ind{ position:absolute; top:3px; bottom:3px; left:3px; width:calc((100% - 6px) / 4); border-radius:11px; background:var(--surface); box-shadow:var(--shadow); transition:transform .38s cubic-bezier(.3,1.3,.5,1); }
+.nb-seg button{ position:relative; z-index:1; padding:.4rem .65rem; font-size:12.5px; font-weight:600; color:var(--muted); border-radius:11px; transition:color .2s; white-space:nowrap; cursor:pointer; }
+@media (min-width:640px){ .nb-seg button{ font-size:13px; padding:.42rem .9rem; } }
 .nb-seg button.is-active{ color:var(--text); }
 
 /* media cards */
 .nb-card{ position:relative; display:flex; flex-direction:column; justify-content:space-between; background:var(--surface); border:1px solid var(--border); border-radius:18px; overflow:hidden; box-shadow:var(--shadow);
-  transition:transform .3s cubic-bezier(.2,.8,.2,1), border-color .25s, box-shadow .3s, background-color .45s;
+  transition:transform .3s cubic-bezier(.2,.8,.2,1), border-color .25s, box-shadow .3s, background-color .4s;
   animation:nb-rise .55s cubic-bezier(.2,.8,.2,1) both; animation-delay:calc(min(var(--i,0),11) * 40ms); }
 .nb-card:hover{ transform:translateY(-5px); border-color:var(--accent); box-shadow:0 18px 38px -18px var(--accent); }
 .nb-card:focus-visible, .nb-tcard:focus-visible, .nb-chip:focus-visible, .nb-btn:focus-visible, .nb-icon-btn:focus-visible{ outline:2px solid var(--accent); outline-offset:2px; }
@@ -161,7 +146,8 @@ const THEME_CSS = `
 .nb-skel{ background:linear-gradient(100deg,var(--surface-2) 30%,var(--border) 50%,var(--surface-2) 70%); background-size:220% 100%; animation:nb-shimmer 1.4s linear infinite; border-radius:14px; }
 
 /* TOP RATED FOR YOUR TASTE */
-.nb-taste{ position:relative; overflow:hidden; isolation:isolate; border-radius:28px; border:1px solid var(--border); background:linear-gradient(135deg,var(--taste-a),var(--taste-b)); box-shadow:var(--shadow); transition:background .45s; }
+.nb-taste{ position:relative; overflow:hidden; isolation:isolate; border-radius:24px; border:1px solid var(--border); background:linear-gradient(135deg,var(--taste-a),var(--taste-b)); box-shadow:var(--shadow); transition:background .4s; }
+@media (min-width:640px){ .nb-taste{ border-radius:28px; } }
 .nb-taste::before{ content:''; position:absolute; inset:0; z-index:-1; background-image:radial-gradient(var(--faint) 1px,transparent 1.2px); background-size:24px 24px; opacity:.22; mask-image:linear-gradient(to bottom,#000,transparent 85%); -webkit-mask-image:linear-gradient(to bottom,#000,transparent 85%); }
 .nb-taste .orb{ position:absolute; z-index:-1; border-radius:50%; filter:blur(60px); opacity:var(--orb-op); }
 .nb-taste .orb.o1{ width:340px; height:340px; left:-80px; top:-120px; background:var(--orb-a); animation:nb-drift 14s ease-in-out infinite alternate; }
@@ -216,7 +202,7 @@ const THEME_CSS = `
 /* ========================================================================== */
 /* SMALL PRESENTATIONAL HELPERS                                                */
 /* ========================================================================== */
-function Icon({ name, size = 18 }: { name: 'search' | 'sliders' | 'sun' | 'moon' | 'x' | 'sparkle' | 'star'; size?: number }) {
+function Icon({ name, size = 17 }: { name: 'search' | 'sliders' | 'sun' | 'moon' | 'x' | 'sparkle' | 'star'; size?: number }) {
   const common = {
     width: size,
     height: size,
@@ -280,7 +266,7 @@ function Icon({ name, size = 18 }: { name: 'search' | 'sliders' | 'sun' | 'moon'
   }
 }
 
-function Avatar({ url, name, size = 28 }: { url?: string; name: string; size?: number }) {
+function Avatar({ url, name, size = 26 }: { url?: string; name: string; size?: number }) {
   const style = { width: size, height: size } as React.CSSProperties;
   return url ? (
     // eslint-disable-next-line @next/next/no-img-element
@@ -499,8 +485,8 @@ function matchesEntry(entry: WatchlistEntry, tag: string, query: string, type: '
 /* MAIN COMPONENT                                                              */
 /* ========================================================================== */
 export default function NextBommaDashboard() {
-  // Theme
-  const [theme, setTheme] = useState<Theme>('light');
+  // Default Dark Theme
+  const [theme, setTheme] = useState<Theme>('dark');
 
   // Auth & Full User Profile state
   const [token, setToken] = useState<string>('');
@@ -531,6 +517,7 @@ export default function NextBommaDashboard() {
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [selectedMediaId, setSelectedMediaId] = useState<string | null>(null);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [aboutModalOpen, setAboutModalOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<'preferences' | 'account'>('preferences');
 
   // Top "Picked For Your Taste" row
@@ -577,23 +564,22 @@ export default function NextBommaDashboard() {
     setTimeout(() => setToastMsg(''), 4000);
   };
 
-  // ---- Theme: load saved or system preference, persist on change ----
+  // ---- Theme: load saved (default 'dark'), sync document attribute for modals ----
   useEffect(() => {
     try {
       const saved = localStorage.getItem('nb-theme') as Theme | null;
-      if (saved === 'light' || saved === 'dark') {
-        setTheme(saved);
-      } else if (window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
-        setTheme('dark');
-      }
+      const resolved: Theme = saved === 'light' || saved === 'dark' ? saved : 'dark';
+      setTheme(resolved);
+      document.documentElement.setAttribute('data-theme', resolved);
     } catch {
-      // ignore
+      document.documentElement.setAttribute('data-theme', 'dark');
     }
   }, []);
 
   const toggleTheme = () => {
     setTheme((prev) => {
       const next: Theme = prev === 'dark' ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', next);
       try {
         localStorage.setItem('nb-theme', next);
       } catch {
@@ -1208,35 +1194,66 @@ export default function NextBommaDashboard() {
           onLogout={handleLogout}
         />
 
+      <AboutModal
+          isOpen={aboutModalOpen}
+          onClose={() => setAboutModalOpen(false)}
+        />
+
+
         {filterPanel}
 
-        {/* ============================== HEADER ============================== */}
-        <header className="nb-glass sticky top-0 z-30 px-4 sm:px-6 py-3">
-          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-x-3 gap-y-2.5">
-            <button type="button" onClick={() => setPageView('explore')} className="text-left focus:outline-none">
-              <h1 className="nb-display nb-text text-xl sm:text-2xl font-extrabold">
-                Next<span style={{ color: 'var(--accent)' }}>Bomma</span>
-              </h1>
-              <p className="nb-faint hidden sm:block text-[11px]">Find your next Movie, Anime &amp; Web Series</p>
-            </button>
-
-            {/* Section switcher */}
-            <div className="nb-seg order-3 sm:order-2 w-full sm:w-[400px]">
-              <span className="nb-seg-ind" style={{ transform: `translateX(${typeIndex * 100}%)` }} />
-              {TYPE_TABS.map((sec) => (
+        {/* ====================== SLIM SINGLE-ROW HEADER ====================== */}
+        <div className="sticky top-0 z-30  h-13 sm:h-15 flex flex-col items-center rounded rounded-2xl mt-1 mb-4 gap-1 md:gap-2">
+        <header className="nb-glass flex w-full items-center px-3.5 sm:px-6 py-2.5 mb">
+          <div className="max-w-7xl w-full mx-auto flex items-center justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-2">
                 <button
-                  key={sec.id}
                   type="button"
-                  onClick={() => updateFilter(() => setActiveType(sec.id))}
-                  className={activeType === sec.id ? 'is-active' : ''}
+                  onClick={() => setPageView('explore')}
+                  className="text-left focus:outline-none shrink-0"
                 >
-                  {sec.label}
+                  <h1 className="nb-display nb-text text-lg sm:text-2xl font-extrabold leading-none">
+                    Next<span style={{ color: 'var(--accent)' }}>Bomma</span>
+                  </h1>
                 </button>
-              ))}
+
+                {/* Classic Yellow Buy Me a Coffee Button */}
+                <button
+                  type="button"
+                  onClick={() => setAboutModalOpen(true)}
+                  title="Buy Me a Coffee & Feature Requests"
+                  aria-label="Buy Me a Coffee and Developer Info"
+                  className="inline-flex items-center gap-1.5 bg-[#FFDD00] hover:bg-[#ffea55] text-[#000000] border border-[#e6c700] rounded-full px-2.5 py-1 text-[11px] font-extrabold tracking-tight shadow-[0_2px_10px_rgba(255,221,0,0.3)] active:scale-95 transition cursor-pointer shrink-0"
+                >
+                  <svg
+                    className="w-3.5 h-3.5 shrink-0"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.3"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M17 8h1a4 4 0 1 1 0 8h-1" />
+                    <path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z" />
+                    <line x1="6" y1="2" x2="6" y2="4" />
+                    <line x1="10" y1="2" x2="10" y2="4" />
+                    <line x1="14" y1="2" x2="14" y2="4" />
+                  </svg>
+                  <span className="hidden xs:inline sm:inline">Buy me a coffee</span>
+                  <span className="xs:hidden sm:hidden">Coffee</span>
+                </button>
+              </div>
+
+              <p className="nb-faint text-[11px] sm:text-[13px] font-bold mt-0.5">
+                Find your next Movie, Anime &amp; Web Series
+              </p>
             </div>
 
-            {/* Theme + profile */}
-            <div className="order-2 sm:order-3 flex items-center gap-2">
+            {/* Theme + Compact Profile Pill */}
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               <button
                 type="button"
                 className="nb-icon-btn"
@@ -1245,7 +1262,7 @@ export default function NextBommaDashboard() {
                 title={theme === 'dark' ? 'Light theme' : 'Dark theme'}
               >
                 <span key={theme} className="grid place-items-center">
-                  <Icon name={theme === 'dark' ? 'sun' : 'moon'} />
+                  <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={16} />
                 </span>
               </button>
 
@@ -1256,16 +1273,18 @@ export default function NextBommaDashboard() {
                     setSettingsTab('preferences');
                     setSettingsModalOpen(true);
                   }}
-                  className="nb-btn nb-btn-ghost !rounded-full !pl-1.5 !pr-3 !py-1"
+                  className="nb-btn nb-btn-ghost !rounded-full !pl-1 !pr-1 md:!pr-2.5 !py-1 !h-8 sm:!h-9"
                 >
-                  <Avatar url={profile.avatar?.url} name={profile.username} size={28} />
-                  <span className="text-xs font-bold max-w-[110px] truncate">@{profile.username}</span>
+                  <Avatar url={profile.avatar?.url} name={profile.username} size={24} />
+                  <span className="text-[11px] hidden md:block sm:text-xs font-bold max-w-[90px] sm:max-w-[120px] truncate">
+                    @{profile.username}
+                  </span>
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={() => requireAuth('Sign in or register to build your NextBomma watchlist.')}
-                  className="nb-btn nb-btn-primary !rounded-full"
+                  className="nb-btn nb-btn-primary !rounded-full !px-3.5 !py-1.5 !text-xs"
                 >
                   Sign in
                 </button>
@@ -1273,8 +1292,21 @@ export default function NextBommaDashboard() {
             </div>
           </div>
         </header>
-
-        <main className="max-w-7xl mx-auto p-4 sm:p-6 space-y-6">
+        <div className="nb-seg w-full md:w-[80vw] z-30">
+            <span className="nb-seg-ind" style={{ transform: `translateX(${typeIndex * 100}%)` }} />
+            {TYPE_TABS.map((sec) => (
+              <button
+                key={sec.id}
+                type="button"
+                onClick={() => updateFilter(() => setActiveType(sec.id))}
+                className={activeType === sec.id ? 'is-active' : ''}
+              >
+                {sec.label}
+              </button>
+            ))}
+          </div>
+          </div>
+        <main className="max-w-7xl mx-auto p-3.5 sm:p-6 space-y-5 sm:space-y-6 mt-12">
           {serverOffline && (
             <div
               className="flex items-center justify-between gap-3 px-4 py-3 rounded-2xl text-xs sm:text-sm"
@@ -1313,7 +1345,7 @@ export default function NextBommaDashboard() {
                   <div className="nb-panel p-4 sm:p-6 space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div className="flex items-center gap-3.5 min-w-0">
-                        <Avatar url={inspectedUser.avatar?.url} name={inspectedUser.username} size={56} />
+                        <Avatar url={inspectedUser.avatar?.url} name={inspectedUser.username} size={52} />
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
                             <h2 className="nb-display nb-text text-lg sm:text-2xl font-extrabold truncate">
@@ -1405,7 +1437,13 @@ export default function NextBommaDashboard() {
 
                   <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
                     <div className="nb-seg !grid-cols-2 sm:w-72">
-                      <span className="nb-seg-ind" style={{ width: 'calc((100% - 8px) / 2)', transform: `translateX(${listVisibilityTab === 'public' ? 0 : 100}%)` }} />
+                      <span
+                        className="nb-seg-ind"
+                        style={{
+                          width: 'calc((100% - 6px) / 2)',
+                          transform: `translateX(${listVisibilityTab === 'public' ? 0 : 100}%)`,
+                        }}
+                      />
                       {(['public', 'private'] as const).map((v) => (
                         <button
                           key={v}
@@ -1469,7 +1507,6 @@ export default function NextBommaDashboard() {
                             type="button"
                             onClick={(e) => handleRemoveWatchlistEntry(entry._id, e)}
                             className="nb-faint font-medium hover:underline"
-                            style={{ color: undefined }}
                           >
                             Remove
                           </button>
@@ -1646,7 +1683,13 @@ export default function NextBommaDashboard() {
                       <strong className="nb-text">{totalItems}</strong> matching {totalItems === 1 ? 'title' : 'titles'}
                     </span>
                     {activeChips.map((c) => (
-                      <button key={c.key} type="button" onClick={c.clear} className="nb-chip is-active !py-0.5" aria-label={`Remove filter ${c.label}`}>
+                      <button
+                        key={c.key}
+                        type="button"
+                        onClick={c.clear}
+                        className="nb-chip is-active !py-0.5"
+                        aria-label={`Remove filter ${c.label}`}
+                      >
                         {c.label}
                         <Icon name="x" size={12} />
                       </button>
@@ -1659,7 +1702,7 @@ export default function NextBommaDashboard() {
               </section>
 
               {/* ---------- MAIN PAGINATED GRID ---------- */}
-              <div ref={gridTopRef} className="scroll-mt-28" />
+              <div ref={gridTopRef} className="scroll-mt-24" />
               {loading ? (
                 <SkeletonGrid />
               ) : items.length === 0 ? (
@@ -1721,9 +1764,10 @@ export default function NextBommaDashboard() {
           )}
         </main>
 
-        {/* Fixed Floating Bottom Pill Navbar (Explore / + Add / My Lists) */}
+        {/* Fixed Floating Bottom Pill Navbar (Opposite BG to Active Theme) */}
         <BottomPillNav
           activeTab={addModalOpen ? 'add' : pageView === 'lists' ? 'lists' : 'explore'}
+          theme={theme}
           onSelect={handleBottomNav}
         />
       </div>

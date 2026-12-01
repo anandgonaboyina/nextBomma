@@ -355,7 +355,7 @@ export default function AuthModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="relative w-full max-w-md bg-white border border-gray-200 shadow-xl rounded-2xl p-6 sm:p-7 space-y-5 my-8"
+        className="nb-modal relative w-full max-w-md bg-white border border-gray-200 shadow-xl rounded-2xl p-6 sm:p-7 space-y-5 my-8"
       >
         <button
           type="button"
