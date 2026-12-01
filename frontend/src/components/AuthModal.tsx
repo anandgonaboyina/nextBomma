@@ -9,6 +9,7 @@ export interface AuthUser {
   id: string;
   username: string;
   email: string;
+  role?: 'user' | 'admin';
 }
 
 interface AuthModalProps {
@@ -24,6 +25,7 @@ function PasswordField({
   value,
   onChange,
   placeholder = '••••••••',
+  autoComplete = 'current-password',
   show,
   onToggleShow,
 }: {
@@ -31,6 +33,7 @@ function PasswordField({
   value: string;
   onChange: (val: string) => void;
   placeholder?: string;
+  autoComplete?: string;
   show: boolean;
   onToggleShow: () => void;
 }) {
@@ -41,6 +44,7 @@ function PasswordField({
         <input
           type={show ? 'text' : 'password'}
           required
+          autoComplete={autoComplete}
           value={value}
           onChange={(e) => onChange(e.target.value)}
           placeholder={placeholder}
@@ -78,7 +82,6 @@ export default function AuthModal({
   const [tab, setTab] = useState<'login' | 'register'>(initialMode);
   const [loginMethod, setLoginMethod] = useState<'password' | 'otp'>('password');
 
-  // Register progressive step: 'email' -> 'otp' -> 'details'
   const [regStep, setRegStep] = useState<'email' | 'otp' | 'details'>('email');
   const [authSource, setAuthSource] = useState<'email' | 'google'>('email');
 
@@ -101,6 +104,7 @@ export default function AuthModal({
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
+    if (!isOpen) return;
     setTab(initialMode);
     setRegStep('email');
     setLoginOtpSent(false);
@@ -108,7 +112,6 @@ export default function AuthModal({
     setInfo(promptMessage || '');
   }, [initialMode, promptMessage, isOpen]);
 
-  // Close modal on Escape key
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -118,7 +121,6 @@ export default function AuthModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isOpen, onClose]);
 
-  // Live unique username check during Step 3
   useEffect(() => {
     if (regStep !== 'details') return;
     const trimmed = username.trim();
@@ -153,6 +155,7 @@ export default function AuthModal({
   if (!isOpen) return null;
 
   const passwordsMismatch = confirmPassword.length > 0 && password !== confirmPassword;
+  const showGoogleSection = tab === 'login' || (tab === 'register' && regStep === 'email');
 
   const finishAuth = (token: string, user: AuthUser) => {
     localStorage.setItem('token', token);
@@ -161,7 +164,6 @@ export default function AuthModal({
     onClose();
   };
 
-  // --- LOGIN HANDLERS ---
   const handlePasswordLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
@@ -219,7 +221,6 @@ export default function AuthModal({
       if (!res.ok) return setError(data.message || 'Invalid OTP');
 
       if (data.needsSetup) {
-        // First-time user logged in via OTP -> switch to details setup
         setTab('register');
         setAuthSource('email');
         setSetupToken(data.setupToken);
@@ -237,7 +238,6 @@ export default function AuthModal({
     }
   };
 
-  // --- GOOGLE HANDLER (No OTP needed) ---
   const handleGoogleSuccess = async (cred: { credential?: string }) => {
     if (!cred.credential) return;
     setError('');
@@ -272,7 +272,6 @@ export default function AuthModal({
     }
   };
 
-  // --- REGISTER HANDLERS ---
   const handleSendRegOtp = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
@@ -311,7 +310,7 @@ export default function AuthModal({
       if (!res.ok) return setError(data.message || 'Invalid OTP');
       setSetupToken(data.setupToken);
       setRegStep('details');
-      setInfo(`Email verified! Choose a unique username and password.`);
+      setInfo('Email verified! Choose a unique username and password.');
     } catch {
       setError('Cannot reach server.');
     } finally {
@@ -322,12 +321,8 @@ export default function AuthModal({
   const handleCompleteRegistration = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    if (usernameStatus === 'taken') {
-      return setError('Username is already taken.');
-    }
-    if (password !== confirmPassword) {
-      return setError('Passwords do not match.');
-    }
+    if (usernameStatus === 'taken') return setError('Username is already taken.');
+    if (password !== confirmPassword) return setError('Passwords do not match.');
 
     setLoading(true);
     const endpoint =
@@ -362,7 +357,6 @@ export default function AuthModal({
         onClick={(e) => e.stopPropagation()}
         className="relative w-full max-w-md bg-white border border-gray-200 shadow-xl rounded-2xl p-6 sm:p-7 space-y-5 my-8"
       >
-        {/* Close X Button */}
         <button
           type="button"
           onClick={onClose}
@@ -372,7 +366,6 @@ export default function AuthModal({
           ✕
         </button>
 
-        {/* Top Sign In / Register Switcher (hidden during final details step) */}
         {regStep !== 'details' && (
           <div className="grid grid-cols-2 bg-gray-100 p-1 rounded-xl text-sm mr-6">
             <button
@@ -405,7 +398,6 @@ export default function AuthModal({
           </div>
         )}
 
-        {/* Step Bar for Registration */}
         {tab === 'register' && (
           <div className="flex items-center justify-between text-xs font-medium text-gray-400 pt-1">
             <span className={regStep === 'email' ? 'text-blue-600 font-semibold' : 'text-green-600'}>
@@ -460,14 +452,14 @@ export default function AuthModal({
           </div>
         )}
 
-        {/* ==================== LOGIN TAB ==================== */}
-        {tab === 'login' && (
+        {/* Single shared GoogleLogin instance prevents duplicate GSI initialization */}
+        {showGoogleSection && (
           <>
             <div className="flex justify-center">
               <GoogleLogin
                 theme="outline"
                 onSuccess={handleGoogleSuccess}
-                onError={() => setError('Google sign-in popup failed')}
+                onError={() => setError('Google authentication popup failed')}
               />
             </div>
 
@@ -476,7 +468,11 @@ export default function AuthModal({
               <span className="bg-white px-3 text-[11px] text-gray-400 uppercase">or</span>
               <div className="border-t border-gray-200 w-full" />
             </div>
+          </>
+        )}
 
+        {tab === 'login' && (
+          <>
             <div className="flex gap-4 text-xs border-b border-gray-200 pb-2">
               <button
                 type="button"
@@ -516,6 +512,7 @@ export default function AuthModal({
                   <input
                     type="email"
                     required
+                    autoComplete="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="you@example.com"
@@ -524,6 +521,7 @@ export default function AuthModal({
                 </div>
                 <PasswordField
                   label="Password"
+                  autoComplete="current-password"
                   value={password}
                   onChange={setPassword}
                   show={showPassword}
@@ -544,6 +542,7 @@ export default function AuthModal({
                   <input
                     type="email"
                     required
+                    autoComplete="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="you@example.com"
@@ -567,6 +566,8 @@ export default function AuthModal({
                   <input
                     type="text"
                     required
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
                     maxLength={6}
                     value={otp}
                     onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))}
@@ -586,47 +587,30 @@ export default function AuthModal({
           </>
         )}
 
-        {/* ==================== REGISTER TAB ==================== */}
         {tab === 'register' && regStep === 'email' && (
-          <>
-            <div className="flex justify-center">
-              <GoogleLogin
-                theme="outline"
-                text="signup_with"
-                onSuccess={handleGoogleSuccess}
-                onError={() => setError('Google sign-up popup failed')}
+          <form onSubmit={handleSendRegOtp} className="space-y-3.5">
+            <div>
+              <label className="block text-xs font-medium text-gray-700 mb-1">
+                Email Address
+              </label>
+              <input
+                type="email"
+                required
+                autoComplete="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@example.com"
+                className="w-full bg-white border border-gray-300 text-gray-900 rounded-lg px-3.5 py-2 text-sm focus:outline-none focus:border-blue-600"
               />
             </div>
-
-            <div className="relative flex items-center justify-center">
-              <div className="border-t border-gray-200 w-full" />
-              <span className="bg-white px-3 text-[11px] text-gray-400 uppercase">or</span>
-              <div className="border-t border-gray-200 w-full" />
-            </div>
-
-            <form onSubmit={handleSendRegOtp} className="space-y-3.5">
-              <div>
-                <label className="block text-xs font-medium text-gray-700 mb-1">
-                  Email Address
-                </label>
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="you@example.com"
-                  className="w-full bg-white border border-gray-300 text-gray-900 rounded-lg px-3.5 py-2 text-sm focus:outline-none focus:border-blue-600"
-                />
-              </div>
-              <button
-                type="submit"
-                disabled={loading}
-                className="w-full bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 font-semibold py-2.5 rounded-lg text-sm transition"
-              >
-                {loading ? 'Sending OTP...' : 'Send Verification OTP'}
-              </button>
-            </form>
-          </>
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 font-semibold py-2.5 rounded-lg text-sm transition"
+            >
+              {loading ? 'Sending OTP...' : 'Send Verification OTP'}
+            </button>
+          </form>
         )}
 
         {tab === 'register' && regStep === 'otp' && (
@@ -638,6 +622,8 @@ export default function AuthModal({
               <input
                 type="text"
                 required
+                inputMode="numeric"
+                autoComplete="one-time-code"
                 maxLength={6}
                 value={otp}
                 onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))}
@@ -672,6 +658,7 @@ export default function AuthModal({
               <input
                 type="text"
                 required
+                autoComplete="username"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 placeholder="anand01"
@@ -697,6 +684,7 @@ export default function AuthModal({
             <div>
               <PasswordField
                 label="Create Password"
+                autoComplete="new-password"
                 value={password}
                 onChange={setPassword}
                 placeholder="Watch$123"
@@ -712,6 +700,7 @@ export default function AuthModal({
             <div>
               <PasswordField
                 label="Confirm Password"
+                autoComplete="new-password"
                 value={confirmPassword}
                 onChange={setConfirmPassword}
                 placeholder="Re-enter password"

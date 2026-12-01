@@ -1,47 +1,69 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const router = express.Router();
 const Media = require('../models/Media');
 const User = require('../models/User');
 const protect = require('../middleware/authMiddleware');
+const {
+  upload,
+  FOLDERS,
+  uploadBufferToCloudinary,
+  deleteFromCloudinary,
+} = require('../config/cloudinary');
+const { resolveMediaBanner } = require('../utils/youtubeThumbnail');
+const {
+  escapeRegex,
+  normalizeStringArray,
+  normalizeSources,
+} = require('../utils/syncMediaEntry');
+
+// Admin role guard
+const requireAdmin = async (req, res, next) => {
+  try {
+    const user = await User.findById(req.user.id).select('role');
+    if (!user || user.role !== 'admin') {
+      return res.status(403).json({ message: 'Admin privileges required' });
+    }
+    next();
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+};
 
 // ==========================================
-// PUBLIC DISCOVERY ROUTES (No Login Needed)
+// 1. DYNAMIC FILTER METADATA - GET /api/media/filters
 // ==========================================
-
-// 1. GET DYNAMIC CATEGORIES, TAGS & CURATORS - GET /api/media/filters
 router.get('/filters', async (_req, res) => {
   try {
-    const [categories, tags, curators] = await Promise.all([
+    const [categories, tags, languages, years, curators] = await Promise.all([
       Media.aggregate([
-        { $match: { isPublic: true } },
-        { $group: { _id: '$category', count: { $sum: 1 } } },
+        { $unwind: '$categories' },
+        { $group: { _id: '$categories', count: { $sum: 1 } } },
         { $sort: { count: -1, _id: 1 } },
       ]),
       Media.aggregate([
-        { $match: { isPublic: true } },
         { $unwind: '$tags' },
         { $group: { _id: '$tags', count: { $sum: 1 } } },
         { $sort: { count: -1, _id: 1 } },
-        { $limit: 25 },
+        { $limit: 40 },
       ]),
       Media.aggregate([
-        { $match: { isPublic: true } },
-        { $group: { _id: '$user', count: { $sum: 1 } } },
+        { $unwind: '$languages' },
+        { $group: { _id: '$languages', count: { $sum: 1 } } },
+        { $sort: { count: -1, _id: 1 } },
+      ]),
+      Media.aggregate([
+        { $match: { releaseYear: { $ne: null } } },
+        { $group: { _id: '$releaseYear', count: { $sum: 1 } } },
+        { $sort: { _id: -1 } },
+      ]),
+      Media.aggregate([
+        { $unwind: '$reviews' },
         {
-          $lookup: {
-            from: 'users',
-            localField: '_id',
-            foreignField: '_id',
-            as: 'userInfo',
-          },
-        },
-        { $unwind: '$userInfo' },
-        {
-          $project: {
-            _id: 0,
-            username: '$userInfo.username',
-            role: '$userInfo.role',
-            count: 1,
+          $group: {
+            _id: '$reviews.username',
+            avatarUrl: { $first: '$reviews.avatarUrl' },
+            count: { $sum: 1 },
           },
         },
         { $sort: { count: -1 } },
@@ -51,169 +73,309 @@ router.get('/filters', async (_req, res) => {
     res.status(200).json({
       categories: categories.map((c) => ({ name: c._id, count: c.count })),
       tags: tags.map((t) => ({ name: t._id, count: t.count })),
-      curators,
+      languages: languages.map((l) => ({ name: l._id, count: l.count })),
+      years: years.map((y) => ({ year: y._id, count: y.count })),
+      curators: curators.map((u) => ({
+        username: u._id,
+        avatarUrl: u.avatarUrl,
+        count: u.count,
+      })),
     });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
 });
 
-// 2. SEARCH & FILTER PUBLIC WATCHLISTS - GET /api/media/discover
-router.get('/discover', async (req, res) => {
+// ==========================================
+// 2. PAGINATED, TASTE-BOOSTED DISCOVERY - GET /api/media/discover
+// ==========================================
+router.get('/discover', protect.optional, async (req, res) => {
   try {
-    const { search, category, tag, curator, minRating, sort } = req.query;
-    const filter = { isPublic: true };
+    const {
+      type,
+      search,
+      language,
+      category,
+      tag,
+      year,
+      minRating,
+      maxRating,
+      curator,
+      sort = 'taste',
+    } = req.query;
+
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(48, Math.max(1, parseInt(req.query.limit, 10) || 12));
+    const skip = (page - 1) * limit;
+
+    // Load user's saved taste preferences (default: ['English'])
+    let prefLanguages = ['English'];
+    let prefCategories = [];
+    let prefTags = [];
+
+    if (req.user?.id) {
+      const dbUser = await User.findById(req.user.id).select('preferences');
+      if (dbUser?.preferences) {
+        if (dbUser.preferences.languages?.length) {
+          prefLanguages = dbUser.preferences.languages;
+        }
+        prefCategories = dbUser.preferences.categories || [];
+        prefTags = dbUser.preferences.tags || [];
+      }
+    }
+
+    const matchStage = {};
+
+    if (type && type !== 'all') {
+      matchStage.type = type;
+    }
 
     if (search && search.trim()) {
-      const escaped = search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      filter.$or = [
-        { title: { $regex: escaped, $options: 'i' } },
-        { category: { $regex: escaped, $options: 'i' } },
-        { tags: { $regex: escaped, $options: 'i' } },
+      const rx = new RegExp(escapeRegex(search.trim()), 'i');
+      matchStage.$or = [
+        { title: rx },
+        { categories: rx },
+        { tags: rx },
+        { languages: rx },
+        { countryOfOrigin: rx },
       ];
     }
 
+    if (language && language !== 'all') {
+      matchStage.languages = {
+        $regex: new RegExp(`^${escapeRegex(language.trim())}$`, 'i'),
+      };
+    }
+
     if (category && category !== 'all') {
-      const escapedCat = category.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      filter.category = { $regex: new RegExp(`^${escapedCat}$`, 'i') };
+      matchStage.categories = {
+        $regex: new RegExp(`^${escapeRegex(category.trim())}$`, 'i'),
+      };
     }
 
     if (tag && tag !== 'all') {
-      filter.tags = tag.toLowerCase().trim();
+      matchStage.tags = tag.toLowerCase().trim();
+    }
+
+    if (year && year !== 'all') {
+      matchStage.releaseYear = Number(year);
+    }
+
+    const minR = Number(minRating);
+    const maxR = Number(maxRating);
+    if ((!Number.isNaN(minR) && minR > 0) || (!Number.isNaN(maxR) && maxR < 10)) {
+      matchStage.averageRating = {};
+      if (!Number.isNaN(minR) && minR > 0) matchStage.averageRating.$gte = minR;
+      if (!Number.isNaN(maxR) && maxR < 10) matchStage.averageRating.$lte = maxR;
     }
 
     if (curator && curator !== 'all') {
       if (curator === 'admin') {
-        filter.isAdminPick = true;
+        matchStage.isAdminPick = true;
       } else {
-        const targetUser = await User.findOne({ username: curator.trim() }).select('_id');
-        if (!targetUser) return res.status(200).json([]);
-        filter.user = targetUser._id;
+        matchStage['reviews.username'] = curator.trim();
       }
     }
 
-    if (minRating && Number(minRating) > 0) {
-      filter.rating = { $gte: Number(minRating) };
+    // Score each document against user's preferred languages, categories & tags
+    const addTasteScoreStage = {
+      $addFields: {
+        tasteScore: {
+          $add: [
+            {
+              $multiply: [
+                { $size: { $setIntersection: ['$languages', prefLanguages] } },
+                3,
+              ],
+            },
+            {
+              $multiply: [
+                { $size: { $setIntersection: ['$categories', prefCategories] } },
+                2,
+              ],
+            },
+            {
+              $size: { $setIntersection: ['$tags', prefTags] },
+            },
+          ],
+        },
+      },
+    };
+
+    let sortStage = { tasteScore: -1, averageRating: -1, createdAt: -1 };
+    if (sort === 'rating') {
+      sortStage = { averageRating: -1, tasteScore: -1, totalRatings: -1 };
+    } else if (sort === 'recent') {
+      sortStage = { createdAt: -1 };
+    } else if (sort === 'year') {
+      sortStage = { releaseYear: -1, averageRating: -1 };
     }
 
-    const sortQuery =
-      sort === 'rating' ? { rating: -1, updatedAt: -1 } : { updatedAt: -1 };
+    const [result] = await Media.aggregate([
+      { $match: matchStage },
+      addTasteScoreStage,
+      {
+        $facet: {
+          items: [{ $sort: sortStage }, { $skip: skip }, { $limit: limit }],
+          totalCount: [{ $count: 'count' }],
+        },
+      },
+    ]);
 
-    const items = await Media.find(filter)
-      .populate('user', 'username role')
-      .sort(sortQuery)
-      .limit(100);
+    const items = result?.items || [];
+    const totalItems = result?.totalCount?.[0]?.count || 0;
+    const totalPages = Math.max(1, Math.ceil(totalItems / limit));
 
-    res.status(200).json(items);
-  } catch (err) {
-    res.status(500).json({ message: err.message });
-  }
-});
-
-// ==========================================
-// PROTECTED PERSONAL WATCHLIST ROUTES
-// ==========================================
-router.use(protect);
-
-// 3. GET LOGGED-IN USER'S OWN WATCHLIST (Public + Private) - GET /api/media/mine
-router.get('/mine', async (req, res) => {
-  try {
-    const { status, category, search } = req.query;
-    const filter = { user: req.user.id };
-
-    if (status && status !== 'all') filter.status = status;
-    if (category && category !== 'all') filter.category = category;
-    if (search && search.trim()) {
-      filter.title = { $regex: search.trim(), $options: 'i' };
-    }
-
-    const items = await Media.find(filter).sort({ updatedAt: -1 });
-    res.status(200).json(items);
-  } catch (err) {
-    res.status(500).json({ message: err.message });
-  }
-});
-
-// 4. ADD NEW WATCHLIST ENTRY - POST /api/media
-router.post('/', async (req, res) => {
-  try {
-    const dbUser = await User.findById(req.user.id).select('role');
-    if (!dbUser) return res.status(404).json({ message: 'User not found' });
-
-    // Normalize tags from comma-separated string or array
-    let normalizedTags = [];
-    if (Array.isArray(req.body.tags)) {
-      normalizedTags = req.body.tags.map((t) => String(t).trim().toLowerCase()).filter(Boolean);
-    } else if (typeof req.body.tags === 'string') {
-      normalizedTags = req.body.tags
-        .split(',')
-        .map((t) => t.trim().toLowerCase())
-        .filter(Boolean);
-    }
-
-    const entry = await Media.create({
-      title: req.body.title,
-      type: req.body.type || 'movie',
-      category: req.body.category,
-      tags: [...new Set(normalizedTags)],
-      status: req.body.status || 'completed',
-      rating: req.body.rating ?? 0,
-      isPublic: req.body.isPublic !== undefined ? Boolean(req.body.isPublic) : true,
-      notes: req.body.notes || '',
-      user: req.user.id,
-      isAdminPick: dbUser.role === 'admin',
+    res.status(200).json({
+      items,
+      page,
+      totalPages,
+      totalItems,
+      appliedPreferences: {
+        languages: prefLanguages,
+        categories: prefCategories,
+        tags: prefTags,
+      },
     });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
 
-    res.status(201).json(entry);
+// ==========================================
+// 3. SINGLE MEDIA DETAIL CARD - GET /api/media/:id
+// ==========================================
+router.get('/:id', async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ message: 'Invalid media ID' });
+    }
+
+    const media = await Media.findById(req.params.id);
+    if (!media) return res.status(404).json({ message: 'Media not found' });
+
+    res.status(200).json(media);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// ==========================================
+// 4. UPLOAD MEDIA BANNER TO CLOUDINARY - POST /api/media/upload-banner
+// ==========================================
+router.post(
+  '/upload-banner',
+  protect,
+  upload.single('banner'),
+  async (req, res) => {
+    try {
+      if (!req.file) {
+        return res.status(400).json({ message: 'No banner image provided' });
+      }
+
+      const uploaded = await uploadBufferToCloudinary(
+        req.file.buffer,
+        FOLDERS.MEDIA_BANNERS
+      );
+
+      res.status(200).json({
+        url: uploaded.url,
+        publicId: uploaded.publicId,
+      });
+    } catch (err) {
+      res.status(400).json({ message: err.message || 'Banner upload failed' });
+    }
+  }
+);
+
+// ==========================================
+// 5. ADMIN FULL EDIT & DELETE - PUT & DELETE /api/media/:id/admin
+// ==========================================
+router.put('/:id/admin', protect, requireAdmin, async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ message: 'Invalid media ID' });
+    }
+
+    const media = await Media.findById(req.params.id);
+    if (!media) return res.status(404).json({ message: 'Media not found' });
+
+    if (req.body.title) media.title = String(req.body.title).trim();
+    if (['movie', 'anime', 'web_series'].includes(req.body.type)) {
+      media.type = req.body.type;
+    }
+    if (req.body.languages !== undefined) {
+      const langs = normalizeStringArray(req.body.languages);
+      if (langs.length > 0) media.languages = langs;
+    }
+    if (req.body.releaseYear !== undefined) {
+      media.releaseYear = req.body.releaseYear ? Number(req.body.releaseYear) : null;
+    }
+    if (req.body.countryOfOrigin !== undefined) {
+      media.countryOfOrigin = String(req.body.countryOfOrigin).trim();
+    }
+    if (req.body.categories !== undefined) {
+      media.categories = normalizeStringArray(req.body.categories);
+    }
+    if (req.body.tags !== undefined) {
+      media.tags = normalizeStringArray(req.body.tags, true);
+    }
+    if (req.body.sources !== undefined) {
+      media.sources = normalizeSources(req.body.sources).map((s) => ({
+        ...s,
+        addedBy: req.user.id,
+      }));
+    }
+    if (req.body.isAdminPick !== undefined) {
+      media.isAdminPick = Boolean(req.body.isAdminPick);
+    }
+
+    // Handle banner replacement (Cloudinary upload or direct/YouTube URL)
+    if (req.body.bannerUrl !== undefined) {
+      const newBannerUrl = resolveMediaBanner(req.body.bannerUrl, media.sources);
+      const newPublicId = String(req.body.bannerPublicId || '').trim();
+
+      if (media.bannerPublicId && media.bannerPublicId !== newPublicId) {
+        await deleteFromCloudinary(media.bannerPublicId);
+      }
+
+      media.bannerUrl = newBannerUrl;
+      media.bannerPublicId = newPublicId;
+    }
+
+    await media.save();
+    res.status(200).json(media);
   } catch (err) {
     res.status(400).json({ message: err.message });
   }
 });
 
-// 5. UPDATE ENTRY (status, rating, visibility, category, tags) - PUT /api/media/:id
-router.put('/:id', async (req, res) => {
+router.delete('/:id/admin', protect, requireAdmin, async (req, res) => {
   try {
-    delete req.body.user;
-    delete req.body.isAdminPick;
-
-    if (typeof req.body.tags === 'string') {
-      req.body.tags = [
-        ...new Set(
-          req.body.tags
-            .split(',')
-            .map((t) => t.trim().toLowerCase())
-            .filter(Boolean)
-        ),
-      ];
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ message: 'Invalid media ID' });
     }
 
-    const updated = await Media.findOneAndUpdate(
-      { _id: req.params.id, user: req.user.id },
-      req.body,
-      { new: true, runValidators: true }
+    const media = await Media.findById(req.params.id);
+    if (!media) return res.status(404).json({ message: 'Media not found' });
+
+    if (media.bannerPublicId) {
+      await deleteFromCloudinary(media.bannerPublicId);
+    }
+
+    // Clean up watchlist pointers across users
+    await User.updateMany(
+      {},
+      {
+        $pull: {
+          publicList: { media: media._id },
+          privateList: { media: media._id },
+        },
+      }
     );
 
-    if (!updated) {
-      return res.status(404).json({ message: 'Entry not found' });
-    }
-    res.status(200).json(updated);
-  } catch (err) {
-    res.status(400).json({ message: err.message });
-  }
-});
-
-// 6. DELETE ENTRY - DELETE /api/media/:id
-router.delete('/:id', async (req, res) => {
-  try {
-    const deleted = await Media.findOneAndDelete({
-      _id: req.params.id,
-      user: req.user.id,
-    });
-
-    if (!deleted) {
-      return res.status(404).json({ message: 'Entry not found' });
-    }
-    res.status(200).json({ message: 'Entry deleted' });
+    await media.deleteOne();
+    res.status(200).json({ message: 'Media deleted permanently' });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
