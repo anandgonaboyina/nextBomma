@@ -10,7 +10,7 @@ const transporter = nodemailer.createTransport({
 
 const sendOtpEmail = async (toEmail, otp) => {
   await transporter.sendMail({
-    from: `"Media Watchlist" <${process.env.EMAIL_USER}>`,
+    from: `"NextBomma" <${process.env.EMAIL_USER}>`,
     to: toEmail,
     subject: 'Your Verification Code',
     html: `

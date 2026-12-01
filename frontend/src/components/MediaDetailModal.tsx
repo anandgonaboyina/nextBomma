@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect } from 'react';
 import ChipAutocomplete from './ChipAutocomplete';
 import { extractYouTubeVideoId } from './AddMediaModal';
 import {
@@ -138,27 +138,27 @@ export default function MediaDetailModal({
   }, [myEntry, myVisibility, media]);
 
   // Identify current user's public review in media.reviews
-  const myPublicReview = useMemo(() => {
-    if (!media?.reviews || !currentUser) return null;
-    const currentId = String((currentUser as { id?: string; _id?: string })._id || (currentUser as { id?: string }).id || '');
-    return (
-      media.reviews.find(
-        (r) =>
-          (currentId && String(r.user) === currentId) ||
-          (currentUser.username && r.username?.toLowerCase() === currentUser.username.toLowerCase())
-      ) || null
-    );
-  }, [media?.reviews, currentUser]);
+  const currentUserId = currentUser
+    ? String((currentUser as { id?: string; _id?: string })._id || (currentUser as { id?: string }).id || '')
+    : '';
+
+  const myPublicReview =
+    media?.reviews && currentUser
+      ? media.reviews.find(
+          (r) =>
+            (currentUserId && String(r.user) === currentUserId) ||
+            (currentUser.username && r.username?.toLowerCase() === currentUser.username.toLowerCase())
+        ) || null
+      : null;
 
   // Sort other users' reviews (Latest, Oldest, Worth = highest rating, Worst = lowest rating)
-  const otherSortedReviews = useMemo(() => {
+  const otherSortedReviews = (() => {
     if (!media?.reviews) return [];
-    const currentId = String((currentUser as { id?: string; _id?: string })._id || (currentUser as { id?: string }).id || '');
 
     const filtered = media.reviews.filter((r) => {
       if (!currentUser) return true;
       const isMine =
-        (currentId && String(r.user) === currentId) ||
+        (currentUserId && String(r.user) === currentUserId) ||
         (currentUser.username && r.username?.toLowerCase() === currentUser.username.toLowerCase());
       return !isMine;
     });
@@ -182,12 +182,11 @@ export default function MediaDetailModal({
       if (reviewSort === 'oldest') {
         return a.time - b.time;
       }
-      // 'latest'
       return b.time - a.time;
     });
 
     return withTime.map((x) => x.rev);
-  }, [media?.reviews, currentUser, reviewSort]);
+  })();
 
   if (!mediaId) return null;
 
@@ -1017,7 +1016,7 @@ export default function MediaDetailModal({
 
                 {/* 2. PINNED CURRENT USER REVIEW CARD AT THE TOP (With Edit Button Only for Owner) */}
                 {currentUser && hasSavedEntry && (
-                  <div className="bg-blue-50/60 border-2 border-blue-500/40 rounded-2xl p-4 space-y-2.5">
+                  <div className="bg-gray-50 border-2 border-blue-500/40 rounded-2xl p-4 space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
                         {renderUserAvatar(
@@ -1112,7 +1111,7 @@ export default function MediaDetailModal({
                     ) : (
                       <>
                         {(myPublicReview?.review || personalReview) ? (
-                          <p className="text-xs sm:text-sm text-gray-800 leading-relaxed">
+                          <p className="text-xs sm:text-sm text-gray-00 leading-relaxed">
                             {myPublicReview?.review || personalReview}
                           </p>
                         ) : (

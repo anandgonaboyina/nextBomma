@@ -1231,10 +1231,12 @@ export default function NextBommaDashboard() {
                 <button
                   type="button"
                   onClick={() => setPageView('explore')}
-                  className="text-left focus:outline-none shrink-0"
+                  className="text-left focus:outline-none shrink-0 flex items-center gap-1"
                 >
+                  <img src="/branding/logo.png" className="w-12 h-12 border-1 border-white rounded-xl" alt="" />
                   <h1 className="nb-display nb-text text-lg sm:text-2xl font-extrabold leading-none">
-                    Next<span style={{ color: 'var(--accent)' }}>Bomma</span>
+                    Next
+                    <span style={{ color: 'var(--accent)' }}>Bomma</span>
                   </h1>
                 </button>
 
@@ -1326,7 +1328,7 @@ export default function NextBommaDashboard() {
             ))}
           </div>
           </div>
-        <main className="max-w-7xl mx-auto p-3.5 sm:p-6 space-y-5 sm:space-y-6 mt-17 md:mt-12">
+        <main className="max-w-7xl mx-auto p-3.5 sm:p-6 space-y-5 sm:space-y-6 mt-18 md:mt-16">
           {serverOffline && (
             <div
               className="flex items-center justify-between gap-3 px-4 py-3 rounded-2xl text-xs sm:text-sm"
