@@ -7,6 +7,7 @@ const User = require('../models/User');
 const Otp = require('../models/Otp');
 const sendOtpEmail = require('../utils/sendEmail');
 const protect = require('../middleware/authMiddleware');
+const Media = require('../models/Media');
 const mongoose = require("mongoose")
 const {
   upload,
@@ -339,21 +340,50 @@ router.post('/otp/complete', async (req, res) => {
 // ==========================================
 router.post('/google', async (req, res) => {
   try {
-    if (!process.env.GOOGLE_CLIENT_ID) {
-      return res.status(503).json({ message: 'Google login not configured yet' });
+    const clientId = String(process.env.GOOGLE_CLIENT_ID || '').trim();
+    if (!clientId) {
+      return res.status(503).json({ message: 'GOOGLE_CLIENT_ID is missing in backend/.env' });
     }
 
     const { idToken } = req.body;
-    const ticket = await googleClient.verifyIdToken({
+    if (!idToken) {
+      return res.status(400).json({ message: 'Google ID token was not received' });
+    }
+
+    const client = new OAuth2Client(clientId);
+    const ticket = await client.verifyIdToken({
       idToken,
-      audience: process.env.GOOGLE_CLIENT_ID,
+      audience: clientId,
     });
-    const { email, sub: googleId, name } = ticket.getPayload();
+
+    const payload = ticket.getPayload();
+    if (!payload || !payload.email) {
+      return res.status(401).json({ message: 'Could not read email from Google account' });
+    }
+
+    const { sub: googleId, name, picture } = payload;
+    const email = payload.email.toLowerCase().trim();
 
     const user = await User.findOne({ email });
     if (user) {
+      let dirty = false;
+
       if (!user.googleId) {
         user.googleId = googleId;
+        dirty = true;
+      }
+
+      if (!user.avatar?.url && picture) {
+        user.avatar = { url: picture, publicId: '' };
+        dirty = true;
+        await Media.updateMany(
+          { 'reviews.user': user._id },
+          { $set: { 'reviews.$[elem].avatarUrl': picture } },
+          { arrayFilters: [{ 'elem.user': user._id }] }
+        );
+      }
+
+      if (dirty) {
         await user.save({ validateBeforeSave: false });
       }
 
@@ -375,24 +405,33 @@ router.post('/google', async (req, res) => {
       suggestedUsername: name ? name.replace(/\s+/g, '').toLowerCase() : '',
     });
   } catch (err) {
-    res.status(401).json({ message: 'Google authentication failed' });
+    console.error('Google Auth Error:', err.message);
+    res.status(401).json({
+      message: `Google authentication failed: ${err.message}`,
+    });
   }
 });
 
 router.post('/google/complete', async (req, res) => {
   try {
-    if (!process.env.GOOGLE_CLIENT_ID) {
-      return res.status(503).json({ message: 'Google login not configured yet' });
+    const clientId = String(process.env.GOOGLE_CLIENT_ID || '').trim();
+    if (!clientId) {
+      return res.status(503).json({ message: 'GOOGLE_CLIENT_ID is missing in backend/.env' });
     }
 
     const { idToken, password } = req.body;
-    const username = req.body.username?.trim();
+    const username = String(req.body.username || '').trim();
 
-    const ticket = await googleClient.verifyIdToken({
+    const client = new OAuth2Client(clientId);
+    const ticket = await client.verifyIdToken({
       idToken,
-      audience: process.env.GOOGLE_CLIENT_ID,
+      audience: clientId,
     });
-    const { email, sub: googleId } = ticket.getPayload();
+
+    const payload = ticket.getPayload();
+    const email = payload.email.toLowerCase().trim();
+    const googleId = payload.sub;
+    const picture = payload.picture || '';
 
     const existingUser = await User.findOne({
       $or: [
@@ -404,7 +443,13 @@ router.post('/google/complete', async (req, res) => {
       return res.status(400).json({ message: 'Email or username already taken' });
     }
 
-    const user = await User.create({ username, email, password, googleId });
+    const user = await User.create({
+      username,
+      email,
+      password,
+      googleId,
+      avatar: { url: picture, publicId: '' },
+    });
 
     res.status(201).json({
       token: generateToken(user._id),
@@ -416,25 +461,26 @@ router.post('/google/complete', async (req, res) => {
       },
     });
   } catch (err) {
+    console.error('Google Complete Error:', err.message);
     res.status(400).json({ message: err.message });
   }
 });
 
 // ==========================================
-// 5. CHANGE PASSWORD (Protected)
+// 5. CHANGE / RESET PASSWORD (Protected)
 // ==========================================
 router.put('/change-password', protect, async (req, res) => {
   try {
-    const { currentPassword, newPassword } = req.body;
+    const { newPassword } = req.body;
+
+    if (!newPassword) {
+      return res.status(400).json({ message: 'New password is required' });
+    }
 
     const user = await User.findById(req.user.id);
     if (!user) return res.status(404).json({ message: 'User not found' });
 
-    const isMatch = await user.comparePassword(currentPassword);
-    if (!isMatch) {
-      return res.status(400).json({ message: 'Current password is incorrect' });
-    }
-
+    // Triggers Mongoose schema password strength validation + bcrypt pre-save hash
     user.password = newPassword;
     await user.save();
 
@@ -507,6 +553,13 @@ router.post('/avatar', protect, upload.single('avatar'), async (req, res) => {
       publicId: uploaded.publicId,
     };
     await user.save({ validateBeforeSave: false });
+
+    // Backfill the new avatar URL onto all existing public reviews by this user
+    await Media.updateMany(
+      { 'reviews.user': user._id },
+      { $set: { 'reviews.$[elem].avatarUrl': uploaded.url } },
+      { arrayFilters: [{ 'elem.user': user._id }] }
+    );
 
     if (oldPublicId && oldPublicId !== uploaded.publicId) {
       await deleteFromCloudinary(oldPublicId);
@@ -672,6 +725,76 @@ router.delete('/watchlist/:entryId', protect, async (req, res) => {
     await removeUserReviewFromMedia(mediaId, user._id);
 
     res.status(200).json({ message: 'Removed from watchlist' });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// ==========================================
+// 7. PUBLIC USER SEARCH & PUBLIC TASTE PROFILE
+// ==========================================
+
+// Search users by username (replaces huge dropdowns) - GET /api/users/search?q=anand
+router.get('/search', async (req, res) => {
+  try {
+    const q = String(req.query.q || '').trim();
+    const filter = q
+      ? { username: { $regex: new RegExp(escapeRegex(q), 'i') } }
+      : {};
+
+    const users = await User.find(filter)
+      .select('username avatar role publicList')
+      .limit(10)
+      .lean();
+
+    const formatted = users.map((u) => ({
+      username: u.username,
+      avatarUrl: u.avatar?.url || '',
+      role: u.role,
+      publicCount: Array.isArray(u.publicList) ? u.publicList.length : 0,
+    }));
+
+    // Sort users with most public items first
+    formatted.sort((a, b) => b.publicCount - a.publicCount);
+
+    res.status(200).json(formatted);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// Get any user's public taste preferences & public watchlist - GET /api/users/public/:username
+router.get('/public/:username', async (req, res) => {
+  try {
+    const rawUsername = String(req.params.username || '').trim();
+    if (!rawUsername) {
+      return res.status(400).json({ message: 'Username is required' });
+    }
+
+    const user = await User.findOne({
+      username: { $regex: new RegExp(`^${escapeRegex(rawUsername)}$`, 'i') },
+    })
+      .select('username avatar role preferences publicList createdAt')
+      .populate('publicList.media');
+
+    if (!user) {
+      return res.status(404).json({ message: 'User not found' });
+    }
+
+    // Filter out any orphaned entries whose media document was deleted
+    const validPublicList = (user.publicList || []).filter((entry) => entry.media);
+
+    res.status(200).json({
+      username: user.username,
+      avatar: user.avatar,
+      role: user.role,
+      preferences: user.preferences || {
+        languages: ['English'],
+        categories: [],
+        tags: [],
+      },
+      publicList: validPublicList,
+    });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }

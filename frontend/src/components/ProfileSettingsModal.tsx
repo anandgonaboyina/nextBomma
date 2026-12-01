@@ -40,9 +40,9 @@ export default function ProfileSettingsModal({
   // Avatar upload state
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
 
-  // Change password state
-  const [currentPassword, setCurrentPassword] = useState('');
+// Change / Reset password state
   const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
 
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState('');
@@ -128,11 +128,17 @@ export default function ProfileSettingsModal({
     }
   };
 
-  const handleChangePassword = async (e: React.FormEvent) => {
+const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSaving(true);
     setErr('');
     setMsg('');
+
+    if (newPassword !== confirmPassword) {
+      setErr('New passwords do not match.');
+      return;
+    }
+
+    setSaving(true);
     try {
       const res = await fetch(`${API}/api/users/change-password`, {
         method: 'PUT',
@@ -140,15 +146,15 @@ export default function ProfileSettingsModal({
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ currentPassword, newPassword }),
+        body: JSON.stringify({ newPassword }),
       });
       const data = await res.json();
       if (!res.ok) {
-        setErr(data.message || 'Password change failed');
+        setErr(data.message || 'Password update failed');
         return;
       }
-      setCurrentPassword('');
       setNewPassword('');
+      setConfirmPassword('');
       setMsg('Password updated successfully.');
     } catch {
       setErr('Cannot reach server.');
@@ -173,6 +179,7 @@ export default function ProfileSettingsModal({
               <img
                 src={profile.avatar.url}
                 alt={profile.username}
+                referrerPolicy="no-referrer"
                 className="w-12 h-12 rounded-full object-cover border border-gray-200"
               />
             ) : (
@@ -322,17 +329,14 @@ export default function ProfileSettingsModal({
               onSubmit={handleChangePassword}
               className="bg-gray-50 border border-gray-200 rounded-xl p-4 space-y-3"
             >
-              <h3 className="text-sm font-bold text-gray-900">Change Password</h3>
+              <div>
+                <h3 className="text-sm font-bold text-gray-900">Set New Password</h3>
+                <p className="text-xs text-gray-500 mt-0.5">
+                  Forgot your old password? No current password needed—just enter and confirm a new one.
+                </p>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <input
-                  type="password"
-                  required
-                  autoComplete="current-password"
-                  value={currentPassword}
-                  onChange={(e) => setCurrentPassword(e.target.value)}
-                  placeholder="Current password"
-                  className="bg-white border border-gray-300 rounded-lg px-3 py-2 text-sm"
-                />
                 <input
                   type="password"
                   required
@@ -342,13 +346,23 @@ export default function ProfileSettingsModal({
                   placeholder="New password (A-Z, a-z, 0-9, #@$*)"
                   className="bg-white border border-gray-300 rounded-lg px-3 py-2 text-sm"
                 />
+                <input
+                  type="password"
+                  required
+                  autoComplete="new-password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Confirm new password"
+                  className="bg-white border border-gray-300 rounded-lg px-3 py-2 text-sm"
+                />
               </div>
+
               <button
                 type="submit"
                 disabled={saving}
-                className="bg-gray-900 hover:bg-gray-800 text-white text-xs font-semibold px-4 py-2 rounded-lg"
+                className="bg-gray-900 hover:bg-gray-800 text-white text-xs font-semibold px-4 py-2 rounded-lg disabled:opacity-50"
               >
-                Update Password
+                {saving ? 'Updating...' : 'Update Password'}
               </button>
             </form>
           </div>

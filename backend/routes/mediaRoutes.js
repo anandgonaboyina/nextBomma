@@ -247,12 +247,25 @@ router.get('/discover', protect.optional, async (req, res) => {
 // ==========================================
 router.get('/:id', async (req, res) => {
   try {
-    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
-      return res.status(400).json({ message: 'Invalid media ID' });
+    const media = await Media.findById(req.params.id)
+      .populate('reviews.user', 'username avatar')
+      .lean();
+
+    if (!media) {
+      return res.status(404).json({ message: 'Title not found' });
     }
 
-    const media = await Media.findById(req.params.id);
-    if (!media) return res.status(404).json({ message: 'Media not found' });
+    media.reviews = (media.reviews || []).map((rev) => {
+      const populatedUser =
+        rev.user && typeof rev.user === 'object' ? rev.user : null;
+
+      return {
+        ...rev,
+        user: populatedUser ? populatedUser._id : rev.user,
+        username: populatedUser?.username || rev.username,
+        avatarUrl: populatedUser?.avatar?.url || rev.avatarUrl || '',
+      };
+    });
 
     res.status(200).json(media);
   } catch (err) {

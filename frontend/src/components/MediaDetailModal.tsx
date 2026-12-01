@@ -29,6 +29,7 @@ interface MediaDetailModalProps {
   onClose: () => void;
   onRequireAuth: (msg: string) => void;
   onUpdated: (msg?: string) => void;
+  onSelectUser?: (username: string) => void;
 }
 
 export default function MediaDetailModal({
@@ -40,6 +41,7 @@ export default function MediaDetailModal({
   onClose,
   onRequireAuth,
   onUpdated,
+  onSelectUser,
 }: MediaDetailModalProps) {
   const [media, setMedia] = useState<MediaItem | null>(null);
   const [loading, setLoading] = useState(false);
@@ -70,7 +72,7 @@ export default function MediaDetailModal({
   const [adminSources, setAdminSources] = useState<SourceLink[]>([]);
   const [adminPick, setAdminPick] = useState(false);
   const [uploadingAdminBanner, setUploadingAdminBanner] = useState(false);
-
+  const [brokenAvatars, setBrokenAvatars] = useState<Record<string, boolean>>({});
   const isAdmin = currentUser?.role === 'admin';
 
   useEffect(() => {
@@ -874,22 +876,37 @@ export default function MediaDetailModal({
                         className="bg-gray-50 border border-gray-200 rounded-xl p-3.5 space-y-1.5"
                       >
                         <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-2">
-                            {rev.avatarUrl ? (
-                              <img
-                                src={rev.avatarUrl}
-                                alt={rev.username}
-                                className="w-6 h-6 rounded-full object-cover"
-                              />
-                            ) : (
-                              <div className="w-6 h-6 rounded-full bg-blue-100 text-blue-700 text-xs font-bold flex items-center justify-center">
-                                {rev.username?.[0]?.toUpperCase()}
-                              </div>
-                            )}
-                            <span className="text-xs font-bold text-gray-900">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onClose();
+                              onSelectUser?.(rev.username);
+                            }}
+                            className="group/user flex items-center gap-2 text-left hover:opacity-85 transition"
+                            title={`View @${rev.username}'s public watchlist`}
+                          >
+                            {rev.avatarUrl && !brokenAvatars[rev.username] ? (
+                                <img
+                                    src={rev.avatarUrl}
+                                    alt={rev.username}
+                                    referrerPolicy="no-referrer"
+                                    onError={() =>
+                                    setBrokenAvatars((prev) => ({ ...prev, [rev.username]: true }))
+                                    }
+                                    className="w-6 h-6 rounded-full object-cover ring-1 ring-gray-200 group-hover/user:ring-blue-500"
+                                />
+                                ) : (
+                                <div className="w-6 h-6 rounded-full bg-blue-100 text-blue-700 text-xs font-bold flex items-center justify-center group-hover/user:bg-blue-600 group-hover/user:text-white transition">
+                                    {rev.username?.[0]?.toUpperCase()}
+                                </div>
+                                )}
+                            <span className="text-xs font-bold text-gray-900 group-hover/user:text-blue-600 group-hover/user:underline">
                               @{rev.username}
                             </span>
-                          </div>
+                            <span className="text-[10px] text-blue-600 font-medium opacity-0 group-hover/user:opacity-100 transition">
+                              View list →
+                            </span>
+                          </button>
                           {rev.rating > 0 && (
                             <span className="text-xs font-bold text-amber-600">
                               ★ {rev.rating.toFixed(1)}/10

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import AuthModal from '@/components/AuthModal';
 import AddMediaModal from '@/components/AddMediaModal';
 import MediaDetailModal from '@/components/MediaDetailModal';
@@ -15,45 +15,534 @@ import {
   WatchlistEntry,
 } from '@/data/presets';
 
-const API = process.env.NEXT_PUBLIC_API_URL;
+const API = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000').replace(/\/$/, '');
+
+type Theme = 'light' | 'dark';
+type SortKey = 'taste' | 'rating' | 'recent' | 'year';
+
+const SORT_OPTIONS: { id: SortKey; label: string }[] = [
+  { id: 'taste', label: 'Your taste' },
+  { id: 'rating', label: 'Highest rated' },
+  { id: 'recent', label: 'Newly added' },
+  { id: 'year', label: 'Release year' },
+];
+
+const TYPE_TABS = [
+  { id: 'all', label: 'All' },
+  { id: 'movie', label: 'Movies' },
+  { id: 'anime', label: 'Anime' },
+  { id: 'web_series', label: 'Web Series' },
+] as const;
 
 interface FilterMeta {
   categories: { name: string; count: number }[];
   tags: { name: string; count: number }[];
   languages: { name: string; count: number }[];
   years: { year: number; count: number }[];
-  curators: { username: string; avatarUrl?: string; count: number }[];
 }
 
+interface UserSearchResult {
+  username: string;
+  avatarUrl?: string;
+  role?: 'user' | 'admin';
+  publicCount: number;
+}
+
+interface PublicUserProfileData {
+  username: string;
+  avatar?: { url: string; publicId?: string };
+  role?: 'user' | 'admin';
+  preferences?: {
+    languages: string[];
+    categories: string[];
+    tags: string[];
+  };
+  publicList: WatchlistEntry[];
+}
+
+/* ========================================================================== */
+/* THEME + MOTION STYLES (scoped to .nb-root, no Tailwind dark-mode config)    */
+/* ========================================================================== */
+const THEME_CSS = `
+@import url('https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=DM+Sans:opsz,wght@9..40,400..700&display=swap');
+
+.nb-root{
+  --bg:#f2f3fb; --surface:#ffffff; --surface-2:#f5f6fd; --border:#e1e4f3;
+  --text:#14172b; --muted:#555b7d; --faint:#8b90b0;
+  --accent:#5b4bff; --accent-2:#ff5c8a; --accent-soft:#ecebff; --accent-text:#4033d6;
+  --star:#e08a00; --amber-bg:#fff2d9; --amber-text:#8a5200;
+  --ok-bg:#e0f7ec; --ok-text:#0b7a4b; --danger:#d93a55;
+  --shadow:0 1px 2px rgba(20,23,43,.05),0 10px 28px -14px rgba(20,23,43,.22);
+  --scrim:rgba(14,16,32,.45); --glass:rgba(255,255,255,.78);
+  --taste-a:#e6e4ff; --taste-b:#ffe4ee; --orb-a:#8b7dff; --orb-b:#ff8fb0; --orb-c:#6fd3ff; --orb-op:.5;
+  font-family:'DM Sans',system-ui,-apple-system,sans-serif;
+  background:var(--bg); color:var(--text);
+  transition:background-color .45s ease,color .45s ease;
+}
+.nb-root[data-theme='dark']{
+  --bg:#0a0c18; --surface:#141833; --surface-2:#1a1f3f; --border:#272d57;
+  --text:#eceefc; --muted:#a4aad1; --faint:#7076a6;
+  --accent:#8b7dff; --accent-2:#ff6f9c; --accent-soft:#252b5f; --accent-text:#bcb5ff;
+  --star:#ffc24d; --amber-bg:#3a2c10; --amber-text:#ffd27a;
+  --ok-bg:#0f3a2a; --ok-text:#6fe3ae; --danger:#ff7a93;
+  --shadow:0 1px 2px rgba(0,0,0,.4),0 14px 34px -14px rgba(0,0,0,.75);
+  --scrim:rgba(3,4,12,.72); --glass:rgba(10,12,24,.78);
+  --taste-a:#191c52; --taste-b:#2c1245; --orb-a:#6a5cff; --orb-b:#d63d7c; --orb-c:#1d8fd1; --orb-op:.42;
+}
+.nb-root *{ -webkit-tap-highlight-color:transparent; }
+.nb-display{ font-family:'Bricolage Grotesque','DM Sans',system-ui,sans-serif; letter-spacing:-.02em; }
+.nb-text{ color:var(--text); } .nb-muted{ color:var(--muted); } .nb-faint{ color:var(--faint); }
+.nb-accent-text{ color:var(--accent-text); } .nb-star{ color:var(--star); }
+.nb-scroll{ overflow-x:auto; scrollbar-width:none; -webkit-overflow-scrolling:touch; }
+.nb-scroll::-webkit-scrollbar{ display:none; }
+
+/* ambient page background */
+.nb-ambient{ position:fixed; inset:0; z-index:0; pointer-events:none; overflow:hidden; }
+.nb-ambient i{ position:absolute; border-radius:50%; filter:blur(90px); opacity:calc(var(--orb-op) * .55); }
+.nb-ambient i:nth-child(1){ width:46vmax; height:46vmax; left:-14vmax; top:-16vmax; background:var(--orb-a); animation:nb-drift 26s ease-in-out infinite alternate; }
+.nb-ambient i:nth-child(2){ width:38vmax; height:38vmax; right:-12vmax; top:20vh; background:var(--orb-b); animation:nb-drift 32s ease-in-out infinite alternate-reverse; }
+.nb-ambient i:nth-child(3){ width:34vmax; height:34vmax; left:30vw; bottom:-20vmax; background:var(--orb-c); animation:nb-drift 38s ease-in-out infinite alternate; }
+
+/* surfaces */
+.nb-panel{ background:var(--surface); border:1px solid var(--border); border-radius:22px; box-shadow:var(--shadow); transition:background-color .45s,border-color .45s; }
+.nb-glass{ background:var(--glass); backdrop-filter:blur(16px) saturate(1.4); -webkit-backdrop-filter:blur(16px) saturate(1.4); border-bottom:1px solid var(--border); }
+.nb-divider{ border-top:1px solid var(--border); }
+
+/* inputs & buttons */
+.nb-input{ width:100%; background:var(--surface-2); border:1px solid var(--border); color:var(--text); border-radius:14px; padding:.62rem .95rem; font-size:14px; outline:none; transition:border-color .2s, box-shadow .2s, background-color .2s; }
+.nb-input::placeholder{ color:var(--faint); }
+.nb-input:focus{ border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft); }
+.nb-input option{ background:var(--surface); color:var(--text); }
+.nb-root input[type='range']{ accent-color:var(--accent); }
+.nb-btn{ display:inline-flex; align-items:center; justify-content:center; gap:.4rem; border-radius:14px; font-weight:600; font-size:13px; padding:.6rem 1rem; transition:transform .15s, background-color .2s, border-color .2s, opacity .2s; cursor:pointer; }
+.nb-btn:active{ transform:scale(.96); }
+.nb-btn:disabled{ opacity:.4; cursor:not-allowed; }
+.nb-btn-primary{ background:var(--accent); color:#fff; box-shadow:0 8px 20px -10px var(--accent); }
+.nb-btn-primary:hover{ filter:brightness(1.08); }
+.nb-btn-ghost{ background:var(--surface-2); color:var(--text); border:1px solid var(--border); }
+.nb-btn-ghost:hover{ border-color:var(--accent); }
+.nb-icon-btn{ width:40px; height:40px; border-radius:50%; display:grid; place-items:center; background:var(--surface-2); border:1px solid var(--border); color:var(--text); transition:transform .2s, border-color .2s; cursor:pointer; }
+.nb-icon-btn:hover{ border-color:var(--accent); transform:rotate(14deg); }
+.nb-icon-btn svg{ animation:nb-spin-in .5s cubic-bezier(.2,.8,.2,1); }
+
+/* chips */
+.nb-chip{ display:inline-flex; align-items:center; gap:.3rem; flex-shrink:0; white-space:nowrap; padding:.34rem .8rem; border-radius:999px; font-size:12.5px; font-weight:600; border:1px solid var(--border); background:var(--surface); color:var(--muted); transition:background-color .2s, color .2s, border-color .2s, transform .15s; cursor:pointer; }
+.nb-chip:hover{ border-color:var(--accent); color:var(--text); }
+.nb-chip:active{ transform:scale(.95); }
+.nb-chip.is-active{ background:var(--accent); border-color:var(--accent); color:#fff; }
+.nb-chip small{ opacity:.65; font-size:11px; font-weight:500; }
+.nb-pill{ display:inline-block; font-size:10.5px; font-weight:600; padding:.12rem .45rem; border-radius:6px; }
+.nb-pill-cat{ background:var(--amber-bg); color:var(--amber-text); }
+.nb-pill-tag{ background:var(--accent-soft); color:var(--accent-text); }
+.nb-pill-ok{ background:var(--ok-bg); color:var(--ok-text); }
+
+/* segmented control with sliding indicator */
+.nb-seg{ position:relative; display:grid; grid-template-columns:repeat(4,1fr); padding:4px; border-radius:16px; background:var(--surface-2); border:1px solid var(--border); }
+.nb-seg-ind{ position:absolute; top:4px; bottom:4px; left:4px; width:calc((100% - 8px) / 4); border-radius:12px; background:var(--surface); box-shadow:var(--shadow); transition:transform .38s cubic-bezier(.3,1.3,.5,1); }
+.nb-seg button{ position:relative; z-index:1; padding:.45rem .9rem; font-size:13px; font-weight:600; color:var(--muted); border-radius:12px; transition:color .2s; white-space:nowrap; }
+.nb-seg button.is-active{ color:var(--text); }
+
+/* media cards */
+.nb-card{ position:relative; display:flex; flex-direction:column; justify-content:space-between; background:var(--surface); border:1px solid var(--border); border-radius:18px; overflow:hidden; box-shadow:var(--shadow);
+  transition:transform .3s cubic-bezier(.2,.8,.2,1), border-color .25s, box-shadow .3s, background-color .45s;
+  animation:nb-rise .55s cubic-bezier(.2,.8,.2,1) both; animation-delay:calc(min(var(--i,0),11) * 40ms); }
+.nb-card:hover{ transform:translateY(-5px); border-color:var(--accent); box-shadow:0 18px 38px -18px var(--accent); }
+.nb-card:focus-visible, .nb-tcard:focus-visible, .nb-chip:focus-visible, .nb-btn:focus-visible, .nb-icon-btn:focus-visible{ outline:2px solid var(--accent); outline-offset:2px; }
+.nb-banner{ position:relative; overflow:hidden; background:linear-gradient(135deg,#1e2559,#3a2d8f 55%,#7a2d7a); }
+.nb-img{ transition:transform .6s cubic-bezier(.2,.8,.2,1); }
+.nb-card:hover .nb-img, .nb-tcard:hover .nb-img{ transform:scale(1.08); }
+.nb-initial{ position:absolute; inset:0; display:grid; place-items:center; font-size:54px; font-weight:800; color:rgba(255,255,255,.16); }
+.nb-badge{ position:absolute; font-size:10px; font-weight:700; padding:.18rem .5rem; border-radius:8px; background:rgba(8,10,22,.72); color:#fff; backdrop-filter:blur(6px); }
+.nb-badge-star{ color:#ffc24d; font-size:11.5px; }
+.nb-card-title{ transition:color .2s; }
+.nb-card:hover .nb-card-title{ color:var(--accent-text); }
+
+/* skeletons */
+.nb-skel{ background:linear-gradient(100deg,var(--surface-2) 30%,var(--border) 50%,var(--surface-2) 70%); background-size:220% 100%; animation:nb-shimmer 1.4s linear infinite; border-radius:14px; }
+
+/* TOP RATED FOR YOUR TASTE */
+.nb-taste{ position:relative; overflow:hidden; isolation:isolate; border-radius:28px; border:1px solid var(--border); background:linear-gradient(135deg,var(--taste-a),var(--taste-b)); box-shadow:var(--shadow); transition:background .45s; }
+.nb-taste::before{ content:''; position:absolute; inset:0; z-index:-1; background-image:radial-gradient(var(--faint) 1px,transparent 1.2px); background-size:24px 24px; opacity:.22; mask-image:linear-gradient(to bottom,#000,transparent 85%); -webkit-mask-image:linear-gradient(to bottom,#000,transparent 85%); }
+.nb-taste .orb{ position:absolute; z-index:-1; border-radius:50%; filter:blur(60px); opacity:var(--orb-op); }
+.nb-taste .orb.o1{ width:340px; height:340px; left:-80px; top:-120px; background:var(--orb-a); animation:nb-drift 14s ease-in-out infinite alternate; }
+.nb-taste .orb.o2{ width:300px; height:300px; right:-60px; top:20px; background:var(--orb-b); animation:nb-drift 18s ease-in-out infinite alternate-reverse; }
+.nb-taste .orb.o3{ width:260px; height:260px; left:40%; bottom:-140px; background:var(--orb-c); animation:nb-drift 22s ease-in-out infinite alternate; }
+.nb-sparkle{ display:inline-grid; place-items:center; width:34px; height:34px; border-radius:12px; background:linear-gradient(135deg,var(--accent),var(--accent-2)); color:#fff; animation:nb-pulse 3s ease-in-out infinite; }
+.nb-tcard{ --mx:50%; --my:50%; position:relative; display:flex; flex-direction:column; text-align:left; background:var(--surface); border:1px solid var(--border); border-radius:20px; overflow:hidden; cursor:pointer;
+  box-shadow:var(--shadow); transition:transform .35s cubic-bezier(.2,.8,.2,1), box-shadow .35s, border-color .25s;
+  animation:nb-pop .7s cubic-bezier(.2,1.1,.3,1) both; animation-delay:calc(var(--i,0) * 90ms + 120ms); }
+.nb-tcard::after{ content:''; position:absolute; inset:0; pointer-events:none; opacity:0; transition:opacity .3s; background:radial-gradient(240px circle at var(--mx) var(--my), rgba(139,125,255,.32), transparent 65%); }
+.nb-tcard:hover{ transform:translateY(-8px) scale(1.02); border-color:var(--accent); box-shadow:0 26px 44px -20px var(--accent); }
+.nb-tcard:hover::after{ opacity:1; }
+.nb-rank{ font-size:48px; line-height:1; font-weight:800; color:transparent; -webkit-text-stroke:1.6px rgba(255,255,255,.92); text-shadow:0 4px 16px rgba(0,0,0,.45); }
+.nb-ring{ --p:70; width:36px; height:36px; border-radius:50%; display:grid; place-items:center; background:conic-gradient(var(--star) calc(var(--p) * 1%), rgba(255,255,255,.22) 0); }
+.nb-ring > span{ width:28px; height:28px; border-radius:50%; background:rgba(8,10,22,.88); color:#fff; font-size:10.5px; font-weight:700; display:grid; place-items:center; }
+.nb-rail{ display:flex; gap:.85rem; overflow-x:auto; scroll-snap-type:x mandatory; scrollbar-width:none; padding:.5rem .25rem 1rem; margin:0 -.25rem; }
+.nb-rail::-webkit-scrollbar{ display:none; }
+.nb-rail > *{ scroll-snap-align:start; flex:0 0 46%; }
+@media (min-width:640px){ .nb-rail > *{ flex-basis:30%; } }
+@media (min-width:1024px){ .nb-rail{ overflow:visible; display:grid; grid-template-columns:repeat(6,1fr); } .nb-rail > *{ flex:none; } }
+
+/* filter sheet (bottom sheet on mobile, side drawer on desktop) */
+.nb-scrim{ position:fixed; inset:0; z-index:50; background:var(--scrim); backdrop-filter:blur(4px); animation:nb-fade .25s ease both; }
+.nb-sheet{ position:fixed; z-index:60; left:0; right:0; bottom:0; max-height:88vh; display:flex; flex-direction:column; background:var(--surface); color:var(--text); border:1px solid var(--border); border-bottom:0; border-radius:28px 28px 0 0; box-shadow:0 -20px 60px -20px rgba(0,0,0,.5); animation:nb-sheet-up .38s cubic-bezier(.2,.9,.25,1) both; }
+@media (min-width:1024px){
+  .nb-sheet{ left:auto; top:0; width:430px; max-height:none; border-radius:28px 0 0 28px; border-bottom:1px solid var(--border); border-right:0; animation:nb-slide-in .38s cubic-bezier(.2,.9,.25,1) both; }
+}
+.nb-grabber{ width:42px; height:5px; border-radius:99px; background:var(--border); margin:10px auto 0; }
+@media (min-width:1024px){ .nb-grabber{ display:none; } }
+.nb-sheet-foot{ padding:.9rem 1.1rem calc(.9rem + env(safe-area-inset-bottom)); border-top:1px solid var(--border); background:var(--surface); }
+
+/* toast */
+.nb-toast{ position:fixed; left:50%; bottom:92px; transform:translateX(-50%); z-index:70; background:var(--text); color:var(--bg); padding:.7rem 1.1rem; border-radius:14px; font-size:13px; font-weight:600; box-shadow:var(--shadow); animation:nb-toast 4s ease both; max-width:90vw; }
+
+/* keyframes */
+@keyframes nb-rise{ from{ opacity:0; transform:translateY(14px); } to{ opacity:1; transform:none; } }
+@keyframes nb-pop{ from{ opacity:0; transform:translateY(30px) scale(.92) rotate(-1.5deg); } to{ opacity:1; transform:none; } }
+@keyframes nb-fade{ from{ opacity:0; } to{ opacity:1; } }
+@keyframes nb-sheet-up{ from{ transform:translateY(100%); } to{ transform:none; } }
+@keyframes nb-slide-in{ from{ transform:translateX(100%); } to{ transform:none; } }
+@keyframes nb-drift{ from{ transform:translate3d(0,0,0) scale(1); } to{ transform:translate3d(8vw,6vh,0) scale(1.18); } }
+@keyframes nb-shimmer{ from{ background-position:120% 0; } to{ background-position:-120% 0; } }
+@keyframes nb-pulse{ 0%,100%{ transform:scale(1) rotate(0); } 50%{ transform:scale(1.1) rotate(8deg); } }
+@keyframes nb-spin-in{ from{ transform:rotate(-120deg) scale(.4); opacity:0; } to{ transform:none; opacity:1; } }
+@keyframes nb-toast{ 0%{ opacity:0; transform:translate(-50%,16px); } 8%,88%{ opacity:1; transform:translate(-50%,0); } 100%{ opacity:0; transform:translate(-50%,8px); } }
+
+@media (prefers-reduced-motion:reduce){
+  .nb-root *, .nb-root *::before, .nb-root *::after{ animation-duration:.001ms !important; animation-iteration-count:1 !important; transition-duration:.001ms !important; }
+}
+`;
+
+/* ========================================================================== */
+/* SMALL PRESENTATIONAL HELPERS                                                */
+/* ========================================================================== */
+function Icon({ name, size = 18 }: { name: 'search' | 'sliders' | 'sun' | 'moon' | 'x' | 'sparkle' | 'star'; size?: number }) {
+  const common = {
+    width: size,
+    height: size,
+    viewBox: '0 0 24 24',
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 2,
+    strokeLinecap: 'round' as const,
+    strokeLinejoin: 'round' as const,
+    'aria-hidden': true,
+  };
+  switch (name) {
+    case 'search':
+      return (
+        <svg {...common}>
+          <circle cx="11" cy="11" r="7" />
+          <path d="M21 21l-4.3-4.3" />
+        </svg>
+      );
+    case 'sliders':
+      return (
+        <svg {...common}>
+          <path d="M4 6h8M16 6h4M4 12h2M10 12h10M4 18h10M18 18h2" />
+          <circle cx="14" cy="6" r="2" />
+          <circle cx="8" cy="12" r="2" />
+          <circle cx="16" cy="18" r="2" />
+        </svg>
+      );
+    case 'sun':
+      return (
+        <svg {...common}>
+          <circle cx="12" cy="12" r="4" />
+          <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+        </svg>
+      );
+    case 'moon':
+      return (
+        <svg {...common}>
+          <path d="M21 12.8A9 9 0 1111.2 3a7 7 0 009.8 9.8z" />
+        </svg>
+      );
+    case 'x':
+      return (
+        <svg {...common}>
+          <path d="M6 6l12 12M18 6L6 18" />
+        </svg>
+      );
+    case 'sparkle':
+      return (
+        <svg {...common} fill="currentColor" stroke="none">
+          <path d="M12 2l1.9 5.6L19.5 9.5l-5.6 1.9L12 17l-1.9-5.6L4.5 9.5l5.6-1.9z" />
+          <path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z" />
+        </svg>
+      );
+    case 'star':
+      return (
+        <svg {...common} fill="currentColor" stroke="none">
+          <path d="M12 2.5l2.9 6.1 6.6.8-4.9 4.6 1.3 6.6L12 17.3 6.1 20.6l1.3-6.6L2.5 9.4l6.6-.8z" />
+        </svg>
+      );
+  }
+}
+
+function Avatar({ url, name, size = 28 }: { url?: string; name: string; size?: number }) {
+  const style = { width: size, height: size } as React.CSSProperties;
+  return url ? (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={url}
+      alt={name}
+      referrerPolicy="no-referrer"
+      style={style}
+      className="rounded-full object-cover shrink-0"
+    />
+  ) : (
+    <span
+      style={{ ...style, background: 'var(--accent)', fontSize: size * 0.42 }}
+      className="rounded-full text-white font-bold flex items-center justify-center shrink-0"
+    >
+      {name?.[0]?.toUpperCase()}
+    </span>
+  );
+}
+
+interface CardProps {
+  item: MediaItem;
+  index: number;
+  rating: string;
+  sub: string;
+  chips?: { label: string; kind: 'cat' | 'tag' }[];
+  review?: string;
+  footerLeft: React.ReactNode;
+  footerRight: React.ReactNode;
+  onClick: () => void;
+}
+
+function MediaCard({ item, index, rating, sub, chips = [], review, footerLeft, footerRight, onClick }: CardProps) {
+  return (
+    <article
+      role="button"
+      tabIndex={0}
+      onClick={onClick}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onClick();
+        }
+      }}
+      style={{ '--i': index } as React.CSSProperties}
+      className="nb-card group cursor-pointer"
+    >
+      <div>
+        <div className="nb-banner h-32 sm:h-36 w-full">
+          {item.bannerUrl ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={item.bannerUrl} alt={item.title} loading="lazy" className="nb-img w-full h-full object-cover" />
+          ) : (
+            <span className="nb-initial nb-display">{item.title?.[0]}</span>
+          )}
+          <div className="absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-black/45 to-transparent" />
+          <span className="nb-badge top-2 left-2 uppercase tracking-wide">{TYPE_LABELS[item.type]}</span>
+          <span className="nb-badge nb-badge-star top-2 right-2">★ {rating}</span>
+        </div>
+
+        <div className="p-3 space-y-2">
+          <div>
+            <h3 className="nb-card-title nb-text text-[13px] sm:text-sm font-bold line-clamp-1">{item.title}</h3>
+            <p className="nb-faint text-[11px] truncate">{sub}</p>
+          </div>
+          {review && <p className="nb-muted text-[11.5px] italic line-clamp-2">&ldquo;{review}&rdquo;</p>}
+          {chips.length > 0 && (
+            <div className="flex flex-wrap gap-1">
+              {chips.map((c) => (
+                <span key={`${c.kind}-${c.label}`} className={`nb-pill ${c.kind === 'cat' ? 'nb-pill-cat' : 'nb-pill-tag'}`}>
+                  {c.kind === 'tag' ? '#' : ''}
+                  {c.label}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="nb-divider px-3 py-2.5 flex items-center justify-between text-[11px]">
+        {footerLeft}
+        {footerRight}
+      </div>
+    </article>
+  );
+}
+
+function TasteCard({ item, index, onClick }: { item: MediaItem; index: number; onClick: () => void }) {
+  const rating = item.averageRating || 0;
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      style={{ '--i': index } as React.CSSProperties}
+      onPointerMove={(e) => {
+        const r = e.currentTarget.getBoundingClientRect();
+        e.currentTarget.style.setProperty('--mx', `${e.clientX - r.left}px`);
+        e.currentTarget.style.setProperty('--my', `${e.clientY - r.top}px`);
+      }}
+      className="nb-tcard group"
+    >
+      <div className="nb-banner h-36 sm:h-40 w-full">
+        {item.bannerUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={item.bannerUrl} alt={item.title} loading="lazy" className="nb-img w-full h-full object-cover" />
+        ) : (
+          <span className="nb-initial nb-display">{item.title?.[0]}</span>
+        )}
+        <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/10 to-transparent" />
+        <span className="nb-rank nb-display absolute left-3 bottom-2">{index + 1}</span>
+        <div
+          className="nb-ring absolute right-2.5 bottom-2.5"
+          style={{ '--p': Math.min(100, rating * 10) } as React.CSSProperties}
+          title={`Average rating ${rating.toFixed(1)}`}
+        >
+          <span>{rating.toFixed(1)}</span>
+        </div>
+      </div>
+      <div className="p-3 space-y-0.5 w-full">
+        <p className="nb-text text-[13px] font-bold line-clamp-1">{item.title}</p>
+        <p className="nb-faint text-[11px] truncate">
+          {TYPE_LABELS[item.type]} • {item.languages?.[0]}
+        </p>
+      </div>
+    </button>
+  );
+}
+
+function SkeletonGrid() {
+  return (
+    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4">
+      {Array.from({ length: 12 }).map((_, i) => (
+        <div key={i} className="nb-panel overflow-hidden" style={{ borderRadius: 18 }}>
+          <div className="nb-skel h-32 sm:h-36" style={{ borderRadius: 0 }} />
+          <div className="p-3 space-y-2">
+            <div className="nb-skel h-3.5 w-4/5" />
+            <div className="nb-skel h-3 w-1/2" />
+            <div className="nb-skel h-4 w-2/5" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function EmptyState({ title, hint }: { title: string; hint: React.ReactNode }) {
+  return (
+    <div className="nb-panel p-10 sm:p-14 text-center space-y-2" style={{ borderStyle: 'dashed' }}>
+      <p className="nb-text text-sm font-bold">{title}</p>
+      <p className="nb-muted text-xs">{hint}</p>
+    </div>
+  );
+}
+
+function TagFilterRow({
+  label,
+  tags,
+  selected,
+  total,
+  onSelect,
+}: {
+  label: string;
+  tags: [string, number][];
+  selected: string;
+  total: number;
+  onSelect: (t: string) => void;
+}) {
+  if (tags.length === 0) return null;
+  return (
+    <div className="nb-divider pt-3 flex items-center gap-2">
+      <span className="nb-faint text-[11px] font-semibold shrink-0">{label}</span>
+      <div className="nb-scroll flex items-center gap-1.5 pb-0.5">
+        <button type="button" onClick={() => onSelect('all')} className={`nb-chip ${selected === 'all' ? 'is-active' : ''}`}>
+          All <small>{total}</small>
+        </button>
+        {tags.map(([name, count]) => (
+          <button
+            key={name}
+            type="button"
+            onClick={() => onSelect(selected === name ? 'all' : name)}
+            className={`nb-chip ${selected === name ? 'is-active' : ''}`}
+          >
+            #{name} <small>{count}</small>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function countTags(entries: WatchlistEntry[]): [string, number][] {
+  const map = new Map<string, number>();
+  entries.forEach((entry) => {
+    const entryTags = entry.tags?.length ? entry.tags : entry.media?.tags || [];
+    entryTags.forEach((t) => map.set(t, (map.get(t) || 0) + 1));
+  });
+  return Array.from(map).sort((a, b) => b[1] - a[1]);
+}
+
+function matchesEntry(entry: WatchlistEntry, tag: string, query: string, type: 'all' | MediaType) {
+  if (!entry.media) return false;
+  if (type !== 'all' && entry.media.type !== type) return false;
+  const entryTags = entry.tags?.length ? entry.tags : entry.media.tags || [];
+  if (tag !== 'all' && !entryTags.includes(tag)) return false;
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  return (
+    entry.media.title?.toLowerCase().includes(q) ||
+    entry.categories?.some((c) => c.toLowerCase().includes(q)) ||
+    entryTags.some((t) => t.toLowerCase().includes(q)) ||
+    entry.media.languages?.some((l) => l.toLowerCase().includes(q))
+  );
+}
+
+/* ========================================================================== */
+/* MAIN COMPONENT                                                              */
+/* ========================================================================== */
 export default function NextBommaDashboard() {
+  // Theme
+  const [theme, setTheme] = useState<Theme>('light');
+
   // Auth & Full User Profile state
   const [token, setToken] = useState<string>('');
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authPrompt, setAuthPrompt] = useState('');
 
-  // Full-Page View Switch ('explore' | 'lists')
-  const [pageView, setPageView] = useState<'explore' | 'lists'>('explore');
+  // Full-Page View Switch
+  const [pageView, setPageView] = useState<'explore' | 'lists' | 'user_profile'>('explore');
+
+  // Own My Lists filters
   const [listVisibilityTab, setListVisibilityTab] = useState<'public' | 'private'>('public');
   const [listSearchQuery, setListSearchQuery] = useState('');
+  const [myListSelectedTag, setMyListSelectedTag] = useState('all');
 
-  // Modal states
+  // Inspected Other User Public Profile state
+  const [inspectedUser, setInspectedUser] = useState<PublicUserProfileData | null>(null);
+  const [loadingUserProfile, setLoadingUserProfile] = useState(false);
+  const [userProfileTag, setUserProfileTag] = useState('all');
+  const [userProfileSearch, setUserProfileSearch] = useState('');
+
+  // Curator search (inside filter panel)
+  const [curatorQuery, setCuratorQuery] = useState('');
+  const [curatorSuggestions, setCuratorSuggestions] = useState<UserSearchResult[]>([]);
+
+  // Modal / panel states
+  const [filterOpen, setFilterOpen] = useState(false);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [selectedMediaId, setSelectedMediaId] = useState<string | null>(null);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<'preferences' | 'account'>('preferences');
 
-  // Top "Picked For Your Taste" Header Row
+  // Top "Picked For Your Taste" row
   const [topTasteItems, setTopTasteItems] = useState<MediaItem[]>([]);
 
-  // Discovery Grid, Dynamic Filters & Pagination
+  // Discovery grid, dynamic filters & pagination
   const [items, setItems] = useState<MediaItem[]>([]);
   const [filterMeta, setFilterMeta] = useState<FilterMeta>({
     categories: [],
     tags: [],
     languages: [],
     years: [],
-    curators: [],
   });
 
   const [activeType, setActiveType] = useState<'all' | MediaType>('all');
@@ -64,7 +553,7 @@ export default function NextBommaDashboard() {
   const [selectedYear, setSelectedYear] = useState('all');
   const [selectedCurator, setSelectedCurator] = useState('all');
   const [minRating, setMinRating] = useState<number>(0);
-  const [sortBy, setSortBy] = useState<'taste' | 'rating' | 'recent' | 'year'>('taste');
+  const [sortBy, setSortBy] = useState<SortKey>('taste');
 
   const [page, setPage] = useState<number>(1);
   const [totalPages, setTotalPages] = useState<number>(1);
@@ -76,14 +565,101 @@ export default function NextBommaDashboard() {
   }>({ languages: ['English'], categories: [], tags: [] });
 
   const [loading, setLoading] = useState(true);
+  const [serverOffline, setServerOffline] = useState(false);
   const [toastMsg, setToastMsg] = useState('');
+  const [toastKey, setToastKey] = useState(0);
+
+  const gridTopRef = useRef<HTMLDivElement>(null);
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
+    setToastKey((k) => k + 1);
     setTimeout(() => setToastMsg(''), 4000);
   };
 
-  // Load saved session & fetch full /api/users/me (preferences, avatar, publicList, privateList)
+  // ---- Theme: load saved or system preference, persist on change ----
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem('nb-theme') as Theme | null;
+      if (saved === 'light' || saved === 'dark') {
+        setTheme(saved);
+      } else if (window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
+        setTheme('dark');
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const toggleTheme = () => {
+    setTheme((prev) => {
+      const next: Theme = prev === 'dark' ? 'light' : 'dark';
+      try {
+        localStorage.setItem('nb-theme', next);
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  // ---- Filter sheet: lock scroll + Escape to close ----
+  useEffect(() => {
+    if (!filterOpen) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setFilterOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = prev;
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [filterOpen]);
+
+  // ---- Debounced live curator (user) search while filter panel is open ----
+  useEffect(() => {
+    if (!filterOpen) return;
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch(`${API}/api/users/search?q=${encodeURIComponent(curatorQuery.trim())}`);
+        if (res.ok) setCuratorSuggestions(await res.json());
+      } catch {
+        // Ignore silent error
+      }
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [curatorQuery, filterOpen]);
+
+  // Open another user's public watchlist & taste profile
+  const openUserPublicList = useCallback(async (username: string) => {
+    if (!username) return;
+    setLoadingUserProfile(true);
+    setFilterOpen(false);
+    setPageView('user_profile');
+    setUserProfileTag('all');
+    setUserProfileSearch('');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+
+    try {
+      const res = await fetch(`${API}/api/users/public/${encodeURIComponent(username)}`);
+      if (res.ok) {
+        const data: PublicUserProfileData = await res.json();
+        setInspectedUser(data);
+      } else {
+        showToast('Could not load user profile');
+        setPageView('explore');
+      }
+    } catch {
+      showToast('Server error loading user profile');
+      setPageView('explore');
+    } finally {
+      setLoadingUserProfile(false);
+    }
+  }, []);
+
+  // Load saved session & fetch full /api/users/me
   const fetchFullProfile = useCallback(async (authToken: string) => {
     if (!authToken) return;
     try {
@@ -138,9 +714,7 @@ export default function NextBommaDashboard() {
       const headers: Record<string, string> = {};
       if (token) headers.Authorization = `Bearer ${token}`;
 
-      const res = await fetch(`${API}/api/media/discover?sort=taste&minRating=7&limit=6&page=1`, {
-        headers,
-      });
+      const res = await fetch(`${API}/api/media/discover?sort=taste&minRating=7&limit=6&page=1`, { headers });
       if (res.ok) {
         const data = await res.json();
         setTopTasteItems(data.items || []);
@@ -171,16 +745,17 @@ export default function NextBommaDashboard() {
       const headers: Record<string, string> = {};
       if (token) headers.Authorization = `Bearer ${token}`;
 
-      const res = await fetch(`${API}/api/media/discover?${params.toString()}`, {
-        headers,
-      });
+      const res = await fetch(`${API}/api/media/discover?${params.toString()}`, { headers });
       if (res.ok) {
         const data = await res.json();
         setItems(data.items || []);
         setTotalPages(data.totalPages || 1);
         setTotalItems(data.totalItems || 0);
         if (data.appliedPreferences) setAppliedPrefs(data.appliedPreferences);
+        setServerOffline(false);
       }
+    } catch {
+      setServerOffline(true);
     } finally {
       setLoading(false);
     }
@@ -215,6 +790,24 @@ export default function NextBommaDashboard() {
     setPage(1);
   };
 
+  const goPage = (n: number) => {
+    setPage(n);
+    gridTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const resetAllFilters = () =>
+    updateFilter(() => {
+      setActiveType('all');
+      setSearch('');
+      setSelectedLanguage('all');
+      setSelectedCategory('all');
+      setSelectedTag('all');
+      setSelectedYear('all');
+      setSelectedCurator('all');
+      setCuratorQuery('');
+      setMinRating(0);
+    });
+
   const requireAuth = (prompt: string) => {
     setAuthPrompt(prompt);
     setAuthModalOpen(true);
@@ -247,6 +840,7 @@ export default function NextBommaDashboard() {
       setAddModalOpen(true);
     } else if (tab === 'lists') {
       setPageView('lists');
+      setMyListSelectedTag('all');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   };
@@ -278,722 +872,861 @@ export default function NextBommaDashboard() {
     setPageView('explore');
   };
 
-  // Filtered items for full-body My Lists view
+  // =========================================================================
+  // COMPUTED DATA
+  // =========================================================================
   const rawMyEntries: WatchlistEntry[] =
     (listVisibilityTab === 'public' ? profile?.publicList : profile?.privateList) || [];
+  const myAvailableTags = countTags(rawMyEntries);
+  const filteredMyEntries = rawMyEntries.filter((e) =>
+    matchesEntry(e, myListSelectedTag, listSearchQuery, activeType)
+  );
 
-  const filteredMyEntries = rawMyEntries.filter((entry) => {
-    if (!entry.media) return false;
-    if (activeType !== 'all' && entry.media.type !== activeType) return false;
-    const q = listSearchQuery.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      entry.media.title?.toLowerCase().includes(q) ||
-      entry.categories?.some((c) => c.toLowerCase().includes(q)) ||
-      entry.tags?.some((t) => t.toLowerCase().includes(q)) ||
-      entry.media.languages?.some((l) => l.toLowerCase().includes(q))
-    );
-  });
+  const rawOtherEntries: WatchlistEntry[] = inspectedUser?.publicList || [];
+  const otherUserAvailableTags = countTags(rawOtherEntries);
+  const filteredOtherEntries = rawOtherEntries.filter((e) =>
+    matchesEntry(e, userProfileTag, userProfileSearch, activeType)
+  );
 
-  return (
-    <div className="min-h-screen bg-gray-50 text-gray-900 pb-28">
-      {/* Modals */}
-      <AuthModal
-        isOpen={authModalOpen}
-        promptMessage={authPrompt}
-        onClose={() => setAuthModalOpen(false)}
-        onSuccess={(newToken, loggedUser) => {
-          setToken(newToken);
-          setProfile(loggedUser);
-          fetchFullProfile(newToken);
-        }}
-      />
+  const activeFilterCount = [
+    selectedLanguage !== 'all',
+    selectedCategory !== 'all',
+    selectedTag !== 'all',
+    selectedYear !== 'all',
+    selectedCurator !== 'all',
+    minRating > 0,
+  ].filter(Boolean).length;
 
-      <AddMediaModal
-        isOpen={addModalOpen}
-        token={token}
-        onClose={() => setAddModalOpen(false)}
-        onSaved={(message) => {
-          showToast(message);
-          fetchFilterMeta();
-          fetchTopTaste();
-          fetchCatalog();
-          if (token) fetchFullProfile(token);
-        }}
-      />
+  const hasAnyFilter = activeFilterCount > 0 || activeType !== 'all' || !!search.trim();
 
-      <MediaDetailModal
-        mediaId={selectedMediaId}
-        token={token}
-        currentUser={profile}
-        myEntry={activeEntryInfo.entry}
-        myVisibility={activeEntryInfo.visibility}
-        onClose={() => setSelectedMediaId(null)}
-        onRequireAuth={(msg) => {
-          setSelectedMediaId(null);
-          requireAuth(msg);
-        }}
-        onUpdated={(message) => {
-          if (message) showToast(message);
-          fetchFilterMeta();
-          fetchTopTaste();
-          fetchCatalog();
-          if (token) fetchFullProfile(token);
-        }}
-      />
+  const activeChips: { key: string; label: string; clear: () => void }[] = [];
+  if (selectedLanguage !== 'all')
+    activeChips.push({ key: 'lang', label: selectedLanguage, clear: () => updateFilter(() => setSelectedLanguage('all')) });
+  if (selectedYear !== 'all')
+    activeChips.push({ key: 'year', label: selectedYear, clear: () => updateFilter(() => setSelectedYear('all')) });
+  if (selectedCategory !== 'all')
+    activeChips.push({ key: 'cat', label: selectedCategory, clear: () => updateFilter(() => setSelectedCategory('all')) });
+  if (selectedTag !== 'all')
+    activeChips.push({ key: 'tag', label: `#${selectedTag}`, clear: () => updateFilter(() => setSelectedTag('all')) });
+  if (selectedCurator !== 'all')
+    activeChips.push({
+      key: 'cur',
+      label: selectedCurator === 'admin' ? '★ Admin Picks' : `@${selectedCurator}`,
+      clear: () => updateFilter(() => { setSelectedCurator('all'); setCuratorQuery(''); }),
+    });
+  if (minRating > 0)
+    activeChips.push({ key: 'rate', label: `★ ${minRating.toFixed(1)}+`, clear: () => updateFilter(() => setMinRating(0)) });
 
-      <ProfileSettingsModal
-        isOpen={settingsModalOpen}
-        initialTab={settingsTab}
-        token={token}
-        profile={profile}
-        onClose={() => setSettingsModalOpen(false)}
-        onProfileUpdated={() => {
-          fetchFullProfile(token);
-          fetchTopTaste();
-          fetchCatalog();
-        }}
-        onLogout={handleLogout}
-      />
+  const typeIndex = Math.max(0, TYPE_TABS.findIndex((t) => t.id === activeType));
 
-      {/* Top Header: Brand (Left), Section Switcher (Center), Profile / Sign In (Top Right) */}
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-gray-200 px-4 sm:px-6 py-3.5">
-        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
-          {/* Brand Logo */}
-          <button
-            type="button"
-            onClick={() => setPageView('explore')}
-            className="text-left focus:outline-none"
-          >
-            <h1 className="text-xl sm:text-2xl font-extrabold text-gray-900 tracking-tight">
-              Next<span className="text-blue-600">Bomma</span>
-            </h1>
-            <p className="hidden sm:block text-[11px] text-gray-500">
-              Find your next Movie, Anime &amp; Web Series
-            </p>
-          </button>
-
-          {/* Section Switcher: All / Movies / Anime / Web Series */}
-          <div className="order-3 sm:order-2 w-full sm:w-auto flex justify-center bg-gray-100 p-1 rounded-xl text-xs sm:text-sm font-semibold">
-            {(
-              [
-                { id: 'all', label: 'All' },
-                { id: 'movie', label: 'Movies' },
-                { id: 'anime', label: 'Anime' },
-                { id: 'web_series', label: 'Web Series' },
-              ] as const
-            ).map((sec) => (
-              <button
-                key={sec.id}
-                type="button"
-                onClick={() => updateFilter(() => setActiveType(sec.id))}
-                className={`flex-1 sm:flex-initial px-3.5 py-1.5 rounded-lg transition ${
-                  activeType === sec.id
-                    ? 'bg-white text-gray-900 shadow-xs'
-                    : 'text-gray-600 hover:text-gray-900'
-                }`}
-              >
-                {sec.label}
-              </button>
-            ))}
+  // =========================================================================
+  // FILTER PANEL (bottom sheet on mobile · side drawer on desktop)
+  // =========================================================================
+  const filterPanel = filterOpen && (
+    <>
+      <div className="nb-scrim" onClick={() => setFilterOpen(false)} />
+      <aside className="nb-sheet" role="dialog" aria-modal="true" aria-label="Filters and sorting">
+        <div className="nb-grabber" />
+        <div className="flex items-center justify-between px-5 pt-4 pb-3">
+          <div>
+            <h2 className="nb-display nb-text text-xl font-bold">Filters &amp; sort</h2>
+            <p className="nb-muted text-xs">Results update as you pick.</p>
           </div>
+          <button type="button" className="nb-icon-btn" onClick={() => setFilterOpen(false)} aria-label="Close filters">
+            <Icon name="x" />
+          </button>
+        </div>
 
-          {/* Top-Right Profile / Settings / Sign In */}
-          <div className="order-2 sm:order-3 flex items-center gap-2">
-            {profile ? (
+        <div className="flex-1 overflow-y-auto px-5 pb-5 space-y-6">
+          {/* Sort */}
+          <section className="space-y-2.5">
+            <h3 className="nb-text text-sm font-bold">Sort by</h3>
+            <div className="flex flex-wrap gap-2">
+              {SORT_OPTIONS.map((o) => (
+                <button
+                  key={o.id}
+                  type="button"
+                  onClick={() => updateFilter(() => setSortBy(o.id))}
+                  className={`nb-chip ${sortBy === o.id ? 'is-active' : ''}`}
+                >
+                  {o.label}
+                </button>
+              ))}
+            </div>
+          </section>
+
+          {/* Language */}
+          {filterMeta.languages.length > 0 && (
+            <section className="space-y-2.5">
+              <h3 className="nb-text text-sm font-bold">Language</h3>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => updateFilter(() => setSelectedLanguage('all'))}
+                  className={`nb-chip ${selectedLanguage === 'all' ? 'is-active' : ''}`}
+                >
+                  Any
+                </button>
+                {filterMeta.languages.map((l) => (
+                  <button
+                    key={l.name}
+                    type="button"
+                    onClick={() => updateFilter(() => setSelectedLanguage(selectedLanguage === l.name ? 'all' : l.name))}
+                    className={`nb-chip ${selectedLanguage === l.name ? 'is-active' : ''}`}
+                  >
+                    {l.name} <small>{l.count}</small>
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* Year + rating */}
+          <section className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-2.5">
+              <h3 className="nb-text text-sm font-bold">Release year</h3>
+              <select
+                value={selectedYear}
+                onChange={(e) => updateFilter(() => setSelectedYear(e.target.value))}
+                className="nb-input"
+              >
+                <option value="all">Any year</option>
+                {filterMeta.years.map((y) => (
+                  <option key={y.year} value={String(y.year)}>
+                    {y.year} ({y.count})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h3 className="nb-text text-sm font-bold">Minimum rating</h3>
+                <span className="nb-star text-xs font-bold">{minRating > 0 ? `★ ${minRating.toFixed(1)}+` : 'Any'}</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={10}
+                step={0.5}
+                value={minRating}
+                onChange={(e) => updateFilter(() => setMinRating(Number(e.target.value)))}
+                className="w-full h-10"
+              />
+            </div>
+          </section>
+
+          {/* Categories */}
+          {filterMeta.categories.length > 0 && (
+            <section className="space-y-2.5">
+              <h3 className="nb-text text-sm font-bold">Categories</h3>
+              <div className="flex flex-wrap gap-2">
+                {filterMeta.categories.slice(0, 30).map((cat) => (
+                  <button
+                    key={cat.name}
+                    type="button"
+                    onClick={() => updateFilter(() => setSelectedCategory((p) => (p === cat.name ? 'all' : cat.name)))}
+                    className={`nb-chip ${selectedCategory === cat.name ? 'is-active' : ''}`}
+                  >
+                    {cat.name} <small>{cat.count}</small>
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* Tags */}
+          {filterMeta.tags.length > 0 && (
+            <section className="space-y-2.5">
+              <h3 className="nb-text text-sm font-bold">Tags</h3>
+              <div className="flex flex-wrap gap-2">
+                {filterMeta.tags.slice(0, 40).map((t) => (
+                  <button
+                    key={t.name}
+                    type="button"
+                    onClick={() => updateFilter(() => setSelectedTag((p) => (p === t.name ? 'all' : t.name)))}
+                    className={`nb-chip ${selectedTag === t.name ? 'is-active' : ''}`}
+                  >
+                    #{t.name} <small>{t.count}</small>
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* Curator */}
+          <section className="space-y-2.5">
+            <h3 className="nb-text text-sm font-bold">Curated by</h3>
+            {selectedCurator !== 'all' ? (
+              <div className="flex items-center justify-between rounded-2xl px-3.5 py-2.5" style={{ background: 'var(--accent-soft)' }}>
+                <span className="nb-accent-text text-sm font-semibold truncate">
+                  {selectedCurator === 'admin' ? '★ Admin Picks' : `@${selectedCurator}`}
+                </span>
+                <div className="flex items-center gap-3 shrink-0">
+                  {selectedCurator !== 'admin' && (
+                    <button type="button" onClick={() => openUserPublicList(selectedCurator)} className="nb-accent-text text-xs font-semibold underline">
+                      View list
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    aria-label="Clear curator"
+                    onClick={() => updateFilter(() => { setSelectedCurator('all'); setCuratorQuery(''); })}
+                    className="nb-muted"
+                  >
+                    <Icon name="x" size={16} />
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <input
+                  type="text"
+                  value={curatorQuery}
+                  onChange={(e) => setCuratorQuery(e.target.value)}
+                  placeholder="Find a user by @username…"
+                  className="nb-input"
+                />
+                <div className="rounded-2xl overflow-hidden max-h-56 overflow-y-auto" style={{ border: '1px solid var(--border)' }}>
+                  <button
+                    type="button"
+                    onClick={() => updateFilter(() => setSelectedCurator('admin'))}
+                    className="w-full text-left px-3.5 py-2.5 text-sm font-semibold nb-accent-text"
+                    style={{ background: 'var(--accent-soft)' }}
+                  >
+                    ★ Admin Picks
+                  </button>
+                  {curatorSuggestions.length === 0 ? (
+                    <p className="nb-faint px-3.5 py-3 text-xs">No matching users found</p>
+                  ) : (
+                    curatorSuggestions.map((u) => (
+                      <div key={u.username} className="nb-divider flex items-center justify-between px-3.5 py-2.5">
+                        <button
+                          type="button"
+                          onClick={() => updateFilter(() => setSelectedCurator(u.username))}
+                          className="flex items-center gap-2.5 flex-1 min-w-0 text-left"
+                        >
+                          <Avatar url={u.avatarUrl} name={u.username} size={24} />
+                          <span className="nb-text text-sm font-semibold truncate">@{u.username}</span>
+                          <span className="nb-faint text-[11px]">({u.publicCount})</span>
+                        </button>
+                        <button type="button" onClick={() => openUserPublicList(u.username)} className="nb-accent-text text-xs font-semibold shrink-0 ml-2">
+                          Open list →
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </>
+            )}
+          </section>
+        </div>
+
+        <div className="nb-sheet-foot flex items-center gap-3">
+          <button type="button" className="nb-btn nb-btn-ghost flex-1" onClick={resetAllFilters} disabled={!hasAnyFilter}>
+            Reset all
+          </button>
+          <button type="button" className="nb-btn nb-btn-primary flex-[2]" onClick={() => setFilterOpen(false)}>
+            Show {totalItems} {totalItems === 1 ? 'title' : 'titles'}
+          </button>
+        </div>
+      </aside>
+    </>
+  );
+
+  // =========================================================================
+  // RENDER
+  // =========================================================================
+  return (
+    <div className="nb-root relative min-h-screen pb-28" data-theme={theme}>
+      <style>{THEME_CSS}</style>
+
+      {/* Ambient animated background */}
+      <div className="nb-ambient" aria-hidden="true">
+        <i />
+        <i />
+        <i />
+      </div>
+
+      <div className="relative z-10">
+        {/* Modals */}
+        <AuthModal
+          isOpen={authModalOpen}
+          promptMessage={authPrompt}
+          onClose={() => setAuthModalOpen(false)}
+          onSuccess={(newToken, loggedUser) => {
+            setToken(newToken);
+            setProfile(loggedUser);
+            fetchFullProfile(newToken);
+          }}
+        />
+
+        <AddMediaModal
+          isOpen={addModalOpen}
+          token={token}
+          onClose={() => setAddModalOpen(false)}
+          onSaved={(message) => {
+            showToast(message);
+            fetchFilterMeta();
+            fetchTopTaste();
+            fetchCatalog();
+            if (token) fetchFullProfile(token);
+          }}
+        />
+
+        <MediaDetailModal
+          mediaId={selectedMediaId}
+          token={token}
+          currentUser={profile}
+          myEntry={activeEntryInfo.entry}
+          myVisibility={activeEntryInfo.visibility}
+          onClose={() => setSelectedMediaId(null)}
+          onRequireAuth={(msg) => {
+            setSelectedMediaId(null);
+            requireAuth(msg);
+          }}
+          onUpdated={(message) => {
+            if (message) showToast(message);
+            fetchFilterMeta();
+            fetchTopTaste();
+            fetchCatalog();
+            if (token) fetchFullProfile(token);
+          }}
+          onSelectUser={(username) => openUserPublicList(username)}
+        />
+
+        <ProfileSettingsModal
+          isOpen={settingsModalOpen}
+          initialTab={settingsTab}
+          token={token}
+          profile={profile}
+          onClose={() => setSettingsModalOpen(false)}
+          onProfileUpdated={() => {
+            fetchFullProfile(token);
+            fetchTopTaste();
+            fetchCatalog();
+          }}
+          onLogout={handleLogout}
+        />
+
+        {filterPanel}
+
+        {/* ============================== HEADER ============================== */}
+        <header className="nb-glass sticky top-0 z-30 px-4 sm:px-6 py-3">
+          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-x-3 gap-y-2.5">
+            <button type="button" onClick={() => setPageView('explore')} className="text-left focus:outline-none">
+              <h1 className="nb-display nb-text text-xl sm:text-2xl font-extrabold">
+                Next<span style={{ color: 'var(--accent)' }}>Bomma</span>
+              </h1>
+              <p className="nb-faint hidden sm:block text-[11px]">Find your next Movie, Anime &amp; Web Series</p>
+            </button>
+
+            {/* Section switcher */}
+            <div className="nb-seg order-3 sm:order-2 w-full sm:w-[400px]">
+              <span className="nb-seg-ind" style={{ transform: `translateX(${typeIndex * 100}%)` }} />
+              {TYPE_TABS.map((sec) => (
+                <button
+                  key={sec.id}
+                  type="button"
+                  onClick={() => updateFilter(() => setActiveType(sec.id))}
+                  className={activeType === sec.id ? 'is-active' : ''}
+                >
+                  {sec.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Theme + profile */}
+            <div className="order-2 sm:order-3 flex items-center gap-2">
+              <button
+                type="button"
+                className="nb-icon-btn"
+                onClick={toggleTheme}
+                aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+                title={theme === 'dark' ? 'Light theme' : 'Dark theme'}
+              >
+                <span key={theme} className="grid place-items-center">
+                  <Icon name={theme === 'dark' ? 'sun' : 'moon'} />
+                </span>
+              </button>
+
+              {profile ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSettingsTab('preferences');
+                    setSettingsModalOpen(true);
+                  }}
+                  className="nb-btn nb-btn-ghost !rounded-full !pl-1.5 !pr-3 !py-1"
+                >
+                  <Avatar url={profile.avatar?.url} name={profile.username} size={28} />
+                  <span className="text-xs font-bold max-w-[110px] truncate">@{profile.username}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => requireAuth('Sign in or register to build your NextBomma watchlist.')}
+                  className="nb-btn nb-btn-primary !rounded-full"
+                >
+                  Sign in
+                </button>
+              )}
+            </div>
+          </div>
+        </header>
+
+        <main className="max-w-7xl mx-auto p-4 sm:p-6 space-y-6">
+          {serverOffline && (
+            <div
+              className="flex items-center justify-between gap-3 px-4 py-3 rounded-2xl text-xs sm:text-sm"
+              style={{ background: 'var(--amber-bg)', color: 'var(--amber-text)', border: '1px solid var(--border)' }}
+            >
+              <span>
+                Can&apos;t reach the server at <strong>{API}</strong>. Check that your Express server is running.
+              </span>
               <button
                 type="button"
                 onClick={() => {
-                  setSettingsTab('preferences');
-                  setSettingsModalOpen(true);
+                  fetchFilterMeta();
+                  fetchTopTaste();
+                  fetchCatalog();
                 }}
-                className="flex items-center gap-2 bg-gray-50 hover:bg-gray-100 border border-gray-200 rounded-full pl-1.5 pr-3 py-1 transition"
+                className="nb-btn nb-btn-primary !py-1.5 !px-3 shrink-0"
               >
-                {profile.avatar?.url ? (
-                  <img
-                    src={profile.avatar.url}
-                    alt={profile.username}
-                    className="w-7 h-7 rounded-full object-cover"
-                  />
-                ) : (
-                  <span className="w-7 h-7 rounded-full bg-blue-600 text-white text-xs font-bold flex items-center justify-center">
-                    {profile.username?.[0]?.toUpperCase()}
-                  </span>
-                )}
-                <span className="text-xs font-bold text-gray-800 max-w-[110px] truncate">
-                  @{profile.username}
-                </span>
+                Retry
               </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => requireAuth('Sign in or register to build your NextBomma watchlist.')}
-                className="bg-gray-900 hover:bg-gray-800 text-white text-xs sm:text-sm font-semibold px-4 py-2 rounded-full transition"
-              >
-                Sign In
-              </button>
-            )}
-          </div>
-        </div>
-      </header>
-
-      <main className="max-w-7xl mx-auto p-4 sm:p-6 space-y-6">
-        {toastMsg && (
-          <div className="bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs sm:text-sm font-medium px-4 py-3 rounded-xl">
-            {toastMsg}
-          </div>
-        )}
-
-        {/* ===================================================================== */}
-        {/* VIEW 1: FULL-BODY MY WATCHLISTS PAGE (PUBLIC & PRIVATE WITH BANNERS)  */}
-        {/* ===================================================================== */}
-        {pageView === 'lists' && profile ? (
-          <section className="space-y-5">
-            <div className="bg-white border border-gray-200 rounded-2xl p-4 sm:p-5 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div>
-                <h2 className="text-lg sm:text-xl font-extrabold text-gray-900">
-                  @{profile.username}&apos;s Watchlists
-                </h2>
-                <p className="text-xs text-gray-500">
-                  Click any card to update your rating, review, tags, or switch between Public &amp; Private.
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2.5">
-                <div className="flex bg-gray-100 p-1 rounded-xl text-xs font-semibold">
-                  <button
-                    type="button"
-                    onClick={() => setListVisibilityTab('public')}
-                    className={`px-3.5 py-1.5 rounded-lg transition ${
-                      listVisibilityTab === 'public'
-                        ? 'bg-emerald-600 text-white shadow-xs'
-                        : 'text-gray-600 hover:text-gray-900'
-                    }`}
-                  >
-                    🌐 Public ({profile.publicList?.length || 0})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setListVisibilityTab('private')}
-                    className={`px-3.5 py-1.5 rounded-lg transition ${
-                      listVisibilityTab === 'private'
-                        ? 'bg-gray-900 text-white shadow-xs'
-                        : 'text-gray-600 hover:text-gray-900'
-                    }`}
-                  >
-                    🔒 Private ({profile.privateList?.length || 0})
-                  </button>
-                </div>
-
-                <input
-                  type="text"
-                  value={listSearchQuery}
-                  onChange={(e) => setListSearchQuery(e.target.value)}
-                  placeholder="Filter my list by title, tag, language..."
-                  className="bg-gray-50 border border-gray-300 rounded-xl px-3.5 py-2 text-xs sm:text-sm w-full sm:w-64 focus:bg-white focus:outline-none focus:border-blue-600"
-                />
-              </div>
             </div>
+          )}
 
-            {filteredMyEntries.length === 0 ? (
-              <div className="bg-white border border-dashed border-gray-300 rounded-2xl p-12 text-center space-y-2">
-                <p className="text-sm font-semibold text-gray-700">
-                  No titles found in your {listVisibilityTab} watchlist.
-                </p>
-                <p className="text-xs text-gray-500">
-                  Tap <strong>+ Add</strong> in the bottom dock or save any card from{' '}
-                  <strong>Explore</strong>.
-                </p>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
-                {filteredMyEntries.map((entry) => {
-                  const item = entry.media;
-                  return (
-                    <article
-                      key={entry._id}
-                      onClick={() => setSelectedMediaId(item._id)}
-                      className="group cursor-pointer bg-white border border-gray-200 rounded-2xl overflow-hidden shadow-xs hover:shadow-lg hover:border-blue-300 transition flex flex-col justify-between"
-                    >
-                      <div>
-                        {/* Exact Same Banner Header as Dashboard */}
-                        <div className="relative h-44 w-full bg-gradient-to-br from-slate-800 via-slate-700 to-blue-900 overflow-hidden">
-                          {item.bannerUrl && (
-                            <img
-                              src={item.bannerUrl}
-                              alt={item.title}
-                              className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
-                            />
-                          )}
+          {toastMsg && (
+            <div key={toastKey} className="nb-toast" role="status">
+              {toastMsg}
+            </div>
+          )}
 
-                          <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
-                            <span className="bg-black/75 text-white text-[10px] uppercase font-bold px-2 py-0.5 rounded">
-                              {TYPE_LABELS[item.type]}
-                            </span>
-                            <span className="bg-blue-600/90 text-white text-[10px] font-semibold px-2 py-0.5 rounded">
-                              {STATUS_LABELS[entry.watchStatus]}
-                            </span>
+          {/* ============ VIEW 1: OTHER USER'S PUBLIC TASTE & WATCHLIST ============ */}
+          {pageView === 'user_profile' ? (
+            <section className="space-y-5">
+              {loadingUserProfile || !inspectedUser ? (
+                <SkeletonGrid />
+              ) : (
+                <>
+                  <div className="nb-panel p-4 sm:p-6 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-3.5 min-w-0">
+                        <Avatar url={inspectedUser.avatar?.url} name={inspectedUser.username} size={56} />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <h2 className="nb-display nb-text text-lg sm:text-2xl font-extrabold truncate">
+                              @{inspectedUser.username}&apos;s taste list
+                            </h2>
+                            {inspectedUser.role === 'admin' && <span className="nb-pill nb-pill-tag">ADMIN</span>}
                           </div>
-
-                          <div className="absolute top-2.5 right-2.5 bg-black/80 text-amber-400 text-xs font-extrabold px-2.5 py-1 rounded-lg">
-                            ★ {entry.personalRating > 0 ? entry.personalRating.toFixed(1) : 'Unrated'}
-                          </div>
-                        </div>
-
-                        {/* Card Details */}
-                        <div className="p-4 space-y-2.5">
-                          <div>
-                            <div className="flex items-center justify-between gap-2">
-                              <h3 className="font-bold text-gray-900 text-base line-clamp-1 group-hover:text-blue-600">
-                                {item.title}
-                              </h3>
-                              {item.releaseYear && (
-                                <span className="text-xs text-gray-400 font-medium shrink-0">
-                                  {item.releaseYear}
-                                </span>
-                              )}
-                            </div>
-                            <p className="text-[11px] text-gray-500 mt-0.5 truncate">
-                              {item.languages?.join(', ')}
-                              {item.countryOfOrigin ? ` • ${item.countryOfOrigin}` : ''}
-                            </p>
-                          </div>
-
-                          {entry.personalReview && (
-                            <p className="text-xs text-gray-600 italic line-clamp-2">
-                              &ldquo;{entry.personalReview}&rdquo;
-                            </p>
-                          )}
-
-                          {/* Personal Categories & Tags */}
-                          <div className="flex flex-wrap gap-1">
-                            {(entry.categories?.length ? entry.categories : item.categories)
-                              ?.slice(0, 3)
-                              .map((cat) => (
-                                <span
-                                  key={cat}
-                                  className="text-[11px] font-medium bg-amber-50 text-amber-800 px-2 py-0.5 rounded-full"
-                                >
-                                  {cat}
-                                </span>
-                              ))}
-                            {(entry.tags?.length ? entry.tags : item.tags)
-                              ?.slice(0, 3)
-                              .map((t) => (
-                                <span
-                                  key={t}
-                                  className="text-[11px] bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded"
-                                >
-                                  #{t}
-                                </span>
-                              ))}
-                          </div>
+                          <p className="nb-muted text-xs">
+                            {inspectedUser.publicList.length} public {inspectedUser.publicList.length === 1 ? 'title' : 'titles'} · tap
+                            a card to read reviews or save it
+                          </p>
                         </div>
                       </div>
 
-                      {/* Card Footer */}
-                      <div className="px-4 py-3 border-t border-gray-100 flex items-center justify-between text-xs">
-                        <span className="text-blue-600 font-semibold">Edit Rating / Review →</span>
-                        <button
-                          type="button"
-                          onClick={(e) => handleRemoveWatchlistEntry(entry._id, e)}
-                          className="text-gray-400 hover:text-red-600 font-medium"
-                        >
-                          Remove
+                      <div className="flex items-center gap-2 w-full sm:w-auto">
+                        <input
+                          type="text"
+                          value={userProfileSearch}
+                          onChange={(e) => setUserProfileSearch(e.target.value)}
+                          placeholder={`Search @${inspectedUser.username}'s list…`}
+                          className="nb-input sm:w-64"
+                        />
+                        <button type="button" onClick={() => setPageView('explore')} className="nb-btn nb-btn-ghost shrink-0">
+                          ← Back
                         </button>
                       </div>
-                    </article>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-        ) : (
-          /* ===================================================================== */
-          /* VIEW 2: FULL-BODY EXPLORE DISCOVERY DASHBOARD                         */
-          /* ===================================================================== */
-          <>
-            {/* TOP TASTE HEADER CARDS */}
-            {topTasteItems.length > 0 && (
-              <section className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 className="text-sm sm:text-base font-bold text-gray-900">
-                      Top Rated For Your Taste
-                    </h2>
-                    <p className="text-xs text-gray-500">
-                      Prioritizing{' '}
-                      <span className="font-medium text-gray-700">
-                        {appliedPrefs.languages.join(', ')}
-                      </span>
-                      {appliedPrefs.categories.length > 0 &&
-                        ` • ${appliedPrefs.categories.join(', ')}`}
-                    </p>
+                    </div>
+
+                    {inspectedUser.preferences && (
+                      <div className="nb-divider pt-3 flex flex-wrap items-center gap-1.5">
+                        <span className="nb-faint text-[11px] font-semibold mr-1">Preferred taste</span>
+                        {inspectedUser.preferences.languages?.map((l) => (
+                          <span key={l} className="nb-pill nb-pill-ok">{l}</span>
+                        ))}
+                        {inspectedUser.preferences.categories?.map((c) => (
+                          <span key={c} className="nb-pill nb-pill-cat">{c}</span>
+                        ))}
+                        {inspectedUser.preferences.tags?.map((t) => (
+                          <span key={t} className="nb-pill nb-pill-tag">#{t}</span>
+                        ))}
+                      </div>
+                    )}
+
+                    <TagFilterRow
+                      label="Tags"
+                      tags={otherUserAvailableTags}
+                      selected={userProfileTag}
+                      total={rawOtherEntries.length}
+                      onSelect={setUserProfileTag}
+                    />
                   </div>
-                  {profile && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSettingsTab('preferences');
-                        setSettingsModalOpen(true);
-                      }}
-                      className="text-xs font-semibold text-blue-600 hover:underline"
-                    >
-                      Edit Taste Preferences →
-                    </button>
-                  )}
-                </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-                  {topTasteItems.map((item) => (
-                    <button
-                      key={item._id}
-                      type="button"
-                      onClick={() => setSelectedMediaId(item._id)}
-                      className="group text-left bg-white border border-gray-200 rounded-xl overflow-hidden shadow-xs hover:shadow-md hover:border-blue-300 transition flex flex-col"
-                    >
-                      <div className="relative h-28 w-full bg-gradient-to-br from-slate-800 to-blue-900 overflow-hidden">
-                        {item.bannerUrl && (
-                          <img
-                            src={item.bannerUrl}
-                            alt={item.title}
-                            className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
+                  {filteredOtherEntries.length === 0 ? (
+                    <EmptyState title="No public titles match" hint="Try another tag or clear the search." />
+                  ) : (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4">
+                      {filteredOtherEntries.map((entry, i) => {
+                        const item = entry.media;
+                        const entryTags = entry.tags?.length ? entry.tags : item.tags || [];
+                        return (
+                          <MediaCard
+                            key={entry._id}
+                            index={i}
+                            item={item}
+                            rating={entry.personalRating > 0 ? entry.personalRating.toFixed(1) : 'N/A'}
+                            sub={`${item.languages?.[0] ?? ''}${item.releaseYear ? ` • ${item.releaseYear}` : ''}`}
+                            review={entry.personalReview}
+                            chips={entryTags.slice(0, 2).map((t) => ({ label: t, kind: 'tag' as const }))}
+                            onClick={() => setSelectedMediaId(item._id)}
+                            footerLeft={<span className="nb-muted font-semibold">{STATUS_LABELS[entry.watchStatus]}</span>}
+                            footerRight={<span className="nb-accent-text font-semibold">Open →</span>}
                           />
-                        )}
-                        <span className="absolute top-2 right-2 bg-black/75 text-amber-400 text-[11px] font-bold px-2 py-0.5 rounded-md">
-                          ★ {item.averageRating.toFixed(1)}
-                        </span>
-                      </div>
-                      <div className="p-2.5 space-y-1 flex-1 flex flex-col justify-between">
-                        <p className="text-xs font-bold text-gray-900 line-clamp-1 group-hover:text-blue-600">
-                          {item.title}
-                        </p>
-                        <p className="text-[10px] text-gray-500 truncate">
-                          {TYPE_LABELS[item.type]} • {item.languages?.[0]}
-                        </p>
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              </section>
-            )}
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              )}
+            </section>
+          ) : pageView === 'lists' && profile ? (
+            /* ================== VIEW 2: MY WATCHLISTS ================== */
+            <section className="space-y-5">
+              <div className="nb-panel p-4 sm:p-5 space-y-4">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div>
+                    <h2 className="nb-display nb-text text-lg sm:text-2xl font-extrabold">@{profile.username}&apos;s watchlists</h2>
+                    <p className="nb-muted text-xs">Tap a card to edit your rating or review, or switch between public and private.</p>
+                  </div>
 
-            {/* MULTI-FILTER & DYNAMIC RATING BAR */}
-            <section className="bg-white border border-gray-200 rounded-2xl p-4 sm:p-5 shadow-xs space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3">
-                <div className="lg:col-span-4">
-                  <input
-                    type="text"
-                    value={search}
-                    onChange={(e) => updateFilter(() => setSearch(e.target.value))}
-                    placeholder="Search title, category, tag, language, country..."
-                    className="w-full bg-gray-50 border border-gray-300 rounded-xl px-3.5 py-2 text-sm focus:bg-white focus:outline-none focus:border-blue-600"
-                  />
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+                    <div className="nb-seg !grid-cols-2 sm:w-72">
+                      <span className="nb-seg-ind" style={{ width: 'calc((100% - 8px) / 2)', transform: `translateX(${listVisibilityTab === 'public' ? 0 : 100}%)` }} />
+                      {(['public', 'private'] as const).map((v) => (
+                        <button
+                          key={v}
+                          type="button"
+                          onClick={() => {
+                            setListVisibilityTab(v);
+                            setMyListSelectedTag('all');
+                          }}
+                          className={listVisibilityTab === v ? 'is-active' : ''}
+                        >
+                          {v === 'public' ? '🌐 Public' : '🔒 Private'} ({(v === 'public' ? profile.publicList : profile.privateList)?.length || 0})
+                        </button>
+                      ))}
+                    </div>
+
+                    <input
+                      type="text"
+                      value={listSearchQuery}
+                      onChange={(e) => setListSearchQuery(e.target.value)}
+                      placeholder="Filter by title, tag, language…"
+                      className="nb-input sm:w-64"
+                    />
+                  </div>
                 </div>
 
-                <div className="lg:col-span-2">
+                <TagFilterRow
+                  label="Your tags"
+                  tags={myAvailableTags}
+                  selected={myListSelectedTag}
+                  total={rawMyEntries.length}
+                  onSelect={setMyListSelectedTag}
+                />
+              </div>
+
+              {filteredMyEntries.length === 0 ? (
+                <EmptyState
+                  title={`No titles in your ${listVisibilityTab} watchlist yet`}
+                  hint={
+                    <>
+                      Tap <strong>+ Add</strong> in the bottom bar, or save any card from <strong>Explore</strong>.
+                    </>
+                  }
+                />
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4">
+                  {filteredMyEntries.map((entry, i) => {
+                    const item = entry.media;
+                    const entryTags = entry.tags?.length ? entry.tags : item.tags || [];
+                    return (
+                      <MediaCard
+                        key={entry._id}
+                        index={i}
+                        item={item}
+                        rating={entry.personalRating > 0 ? entry.personalRating.toFixed(1) : 'New'}
+                        sub={`${STATUS_LABELS[entry.watchStatus]} • ${item.languages?.[0] ?? ''}`}
+                        chips={entryTags.slice(0, 2).map((t) => ({ label: t, kind: 'tag' as const }))}
+                        onClick={() => setSelectedMediaId(item._id)}
+                        footerLeft={<span className="nb-accent-text font-semibold">Edit →</span>}
+                        footerRight={
+                          <button
+                            type="button"
+                            onClick={(e) => handleRemoveWatchlistEntry(entry._id, e)}
+                            className="nb-faint font-medium hover:underline"
+                            style={{ color: undefined }}
+                          >
+                            Remove
+                          </button>
+                        }
+                      />
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          ) : (
+            /* ================== VIEW 3: EXPLORE DASHBOARD ================== */
+            <>
+              {/* ---------- TOP RATED FOR YOUR TASTE ---------- */}
+              {topTasteItems.length > 0 && (
+                <section className="nb-taste p-4 sm:p-6">
+                  <span className="orb o1" />
+                  <span className="orb o2" />
+                  <span className="orb o3" />
+
+                  <div className="flex flex-wrap items-end justify-between gap-3 mb-3">
+                    <div className="flex items-center gap-3">
+                      <span className="nb-sparkle">
+                        <Icon name="sparkle" size={18} />
+                      </span>
+                      <div>
+                        <h2 className="nb-display nb-text text-lg sm:text-2xl font-extrabold">Top rated for your taste</h2>
+                        <p className="nb-muted text-xs">
+                          Leaning towards <span className="nb-text font-semibold">{appliedPrefs.languages.join(', ')}</span>
+                          {appliedPrefs.categories.length > 0 && ` · ${appliedPrefs.categories.join(', ')}`}
+                        </p>
+                      </div>
+                    </div>
+                    {profile ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSettingsTab('preferences');
+                          setSettingsModalOpen(true);
+                        }}
+                        className="nb-btn nb-btn-ghost !py-1.5"
+                      >
+                        Edit taste
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => requireAuth('Sign in to tune these picks to your taste.')}
+                        className="nb-btn nb-btn-ghost !py-1.5"
+                      >
+                        Sign in to personalise
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="nb-rail">
+                    {topTasteItems.map((item, i) => (
+                      <TasteCard key={item._id} item={item} index={i} onClick={() => setSelectedMediaId(item._id)} />
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {/* ---------- TOOLBAR: SEARCH · FILTERS · SORT · QUICK CATEGORIES ---------- */}
+              <section className="nb-panel p-3.5 sm:p-5 space-y-3.5">
+                <div className="flex items-center gap-2.5">
+                  <div className="relative flex-1">
+                    <span className="nb-faint absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none">
+                      <Icon name="search" size={17} />
+                    </span>
+                    <input
+                      type="text"
+                      value={search}
+                      onChange={(e) => updateFilter(() => setSearch(e.target.value))}
+                      placeholder="Search title, category, tag, language…"
+                      className="nb-input !pl-10"
+                    />
+                  </div>
+
+                  {/* Quick selects on desktop */}
                   <select
                     value={selectedLanguage}
                     onChange={(e) => updateFilter(() => setSelectedLanguage(e.target.value))}
-                    className="w-full bg-white border border-gray-300 rounded-xl px-3 py-2 text-xs sm:text-sm"
+                    className="nb-input hidden lg:block !w-44"
+                    aria-label="Language"
                   >
-                    <option value="all">All Languages</option>
+                    <option value="all">All languages</option>
                     {filterMeta.languages.map((l) => (
                       <option key={l.name} value={l.name}>
                         {l.name} ({l.count})
                       </option>
                     ))}
                   </select>
-                </div>
-
-                <div className="lg:col-span-2">
                   <select
                     value={selectedYear}
                     onChange={(e) => updateFilter(() => setSelectedYear(e.target.value))}
-                    className="w-full bg-white border border-gray-300 rounded-xl px-3 py-2 text-xs sm:text-sm"
+                    className="nb-input hidden lg:block !w-32"
+                    aria-label="Release year"
                   >
-                    <option value="all">All Years</option>
+                    <option value="all">Any year</option>
                     {filterMeta.years.map((y) => (
                       <option key={y.year} value={String(y.year)}>
-                        {y.year} ({y.count})
+                        {y.year}
                       </option>
                     ))}
                   </select>
-                </div>
 
-                <div className="lg:col-span-2">
-                  <select
-                    value={selectedCurator}
-                    onChange={(e) => updateFilter(() => setSelectedCurator(e.target.value))}
-                    className="w-full bg-white border border-gray-300 rounded-xl px-3 py-2 text-xs sm:text-sm"
+                  <button
+                    type="button"
+                    onClick={() => setFilterOpen(true)}
+                    className="nb-btn nb-btn-primary shrink-0 relative !h-[42px]"
+                    aria-label="Open filters"
                   >
-                    <option value="all">All Lists &amp; Users</option>
-                    <option value="admin">★ Admin Picks</option>
-                    {filterMeta.curators.map((c) => (
-                      <option key={c.username} value={c.username}>
-                        @{c.username} ({c.count})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="lg:col-span-2">
-                  <select
-                    value={sortBy}
-                    onChange={(e) =>
-                      updateFilter(() =>
-                        setSortBy(e.target.value as 'taste' | 'rating' | 'recent' | 'year')
-                      )
-                    }
-                    className="w-full bg-white border border-gray-300 rounded-xl px-3 py-2 text-xs sm:text-sm"
-                  >
-                    <option value="taste">Sort: Your Taste</option>
-                    <option value="rating">Sort: Highest Rated</option>
-                    <option value="recent">Sort: Newly Added</option>
-                    <option value="year">Sort: Release Year</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-center pt-1 border-t border-gray-100">
-                <div className="lg:col-span-3">
-                  <div className="flex justify-between text-xs font-medium text-gray-700 mb-1">
-                    <span>Minimum Rating</span>
-                    <span className="text-amber-600 font-bold">
-                      {minRating > 0 ? `★ ${minRating.toFixed(1)}+` : 'Any (0–10)'}
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={10}
-                    step={0.5}
-                    value={minRating}
-                    onChange={(e) => updateFilter(() => setMinRating(Number(e.target.value)))}
-                    className="w-full accent-blue-600"
-                  />
-                </div>
-
-                <div className="lg:col-span-9 space-y-2">
-                  {filterMeta.categories.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-[11px] font-semibold text-gray-400 mr-1">
-                        Categories:
+                    <Icon name="sliders" size={17} />
+                    <span className="hidden sm:inline">Filters</span>
+                    {activeFilterCount > 0 && (
+                      <span
+                        className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1 rounded-full text-[11px] font-bold grid place-items-center"
+                        style={{ background: 'var(--accent-2)', color: '#fff' }}
+                      >
+                        {activeFilterCount}
                       </span>
+                    )}
+                  </button>
+                </div>
+
+                {/* Sort pills — scrollable on mobile */}
+                <div className="flex items-center gap-2">
+                  <span className="nb-faint text-[11px] font-semibold shrink-0">Sort</span>
+                  <div className="nb-scroll flex items-center gap-1.5">
+                    {SORT_OPTIONS.map((o) => (
+                      <button
+                        key={o.id}
+                        type="button"
+                        onClick={() => updateFilter(() => setSortBy(o.id))}
+                        className={`nb-chip ${sortBy === o.id ? 'is-active' : ''}`}
+                      >
+                        {o.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Quick category chips */}
+                {filterMeta.categories.length > 0 && (
+                  <div className="flex items-center gap-2">
+                    <span className="nb-faint text-[11px] font-semibold shrink-0">Genre</span>
+                    <div className="nb-scroll flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => updateFilter(() => setSelectedCategory('all'))}
+                        className={`nb-chip ${selectedCategory === 'all' ? 'is-active' : ''}`}
+                      >
+                        All
+                      </button>
                       {filterMeta.categories.slice(0, 14).map((cat) => (
                         <button
                           key={cat.name}
                           type="button"
-                          onClick={() =>
-                            updateFilter(() =>
-                              setSelectedCategory((prev) => (prev === cat.name ? 'all' : cat.name))
-                            )
-                          }
-                          className={`px-2.5 py-0.5 rounded-full text-xs border transition ${
-                            selectedCategory === cat.name
-                              ? 'bg-amber-600 text-white border-amber-600 font-medium'
-                              : 'bg-amber-50/70 text-amber-900 border-amber-200 hover:bg-amber-100'
-                          }`}
+                          onClick={() => updateFilter(() => setSelectedCategory((p) => (p === cat.name ? 'all' : cat.name)))}
+                          className={`nb-chip ${selectedCategory === cat.name ? 'is-active' : ''}`}
                         >
-                          {cat.name} ({cat.count})
+                          {cat.name} <small>{cat.count}</small>
                         </button>
                       ))}
                     </div>
-                  )}
+                  </div>
+                )}
 
-                  {filterMeta.tags.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-[11px] font-semibold text-gray-400 mr-1">Tags:</span>
-                      {filterMeta.tags.slice(0, 16).map((t) => (
-                        <button
-                          key={t.name}
-                          type="button"
-                          onClick={() =>
-                            updateFilter(() =>
-                              setSelectedTag((prev) => (prev === t.name ? 'all' : t.name))
-                            )
-                          }
-                          className={`px-2 py-0.5 rounded-md text-xs transition ${
-                            selectedTag === t.name
-                              ? 'bg-indigo-600 text-white font-medium'
-                              : 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
-                          }`}
-                        >
-                          #{t.name} ({t.count})
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {(activeType !== 'all' ||
-                selectedLanguage !== 'all' ||
-                selectedCategory !== 'all' ||
-                selectedTag !== 'all' ||
-                selectedYear !== 'all' ||
-                selectedCurator !== 'all' ||
-                minRating > 0 ||
-                search.trim()) && (
-                <div className="flex items-center justify-between pt-2 border-t border-gray-100 text-xs">
-                  <span className="text-gray-500">Showing {totalItems} matching titles</span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      updateFilter(() => {
-                        setActiveType('all');
-                        setSearch('');
-                        setSelectedLanguage('all');
-                        setSelectedCategory('all');
-                        setSelectedTag('all');
-                        setSelectedYear('all');
-                        setSelectedCurator('all');
-                        setMinRating(0);
-                      })
-                    }
-                    className="text-blue-600 font-semibold hover:underline"
-                  >
-                    Reset all filters
-                  </button>
-                </div>
-              )}
-            </section>
-
-            {/* MAIN PAGINATED MEDIA GRID */}
-            {loading ? (
-              <div className="py-16 text-center text-sm text-gray-500">Loading catalog...</div>
-            ) : items.length === 0 ? (
-              <div className="bg-white border border-dashed border-gray-300 rounded-2xl p-12 text-center space-y-2">
-                <p className="text-sm font-semibold text-gray-700">
-                  No titles match your current filters.
-                </p>
-                <p className="text-xs text-gray-500">
-                  Tap <strong>+ Add</strong> in the bottom bar to contribute this title to
-                  NextBomma!
-                </p>
-              </div>
-            ) : (
-              <>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
-                  {items.map((item) => (
-                    <article
-                      key={item._id}
-                      onClick={() => setSelectedMediaId(item._id)}
-                      className="group cursor-pointer bg-white border border-gray-200 rounded-2xl overflow-hidden shadow-xs hover:shadow-lg hover:border-blue-300 transition flex flex-col justify-between"
-                    >
-                      <div>
-                        <div className="relative h-44 w-full bg-gradient-to-br from-slate-800 via-slate-700 to-blue-900 overflow-hidden">
-                          {item.bannerUrl && (
-                            <img
-                              src={item.bannerUrl}
-                              alt={item.title}
-                              className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
-                            />
-                          )}
-
-                          <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
-                            <span className="bg-black/75 text-white text-[10px] uppercase font-bold px-2 py-0.5 rounded">
-                              {TYPE_LABELS[item.type]}
-                            </span>
-                            {item.isAdminPick && (
-                              <span className="bg-purple-600 text-white text-[10px] font-bold px-2 py-0.5 rounded">
-                                ★ Admin Pick
-                              </span>
-                            )}
-                          </div>
-
-                          <div className="absolute top-2.5 right-2.5 bg-black/80 text-amber-400 text-xs font-extrabold px-2.5 py-1 rounded-lg">
-                            ★ {item.averageRating > 0 ? item.averageRating.toFixed(1) : 'New'}
-                          </div>
-                        </div>
-
-                        <div className="p-4 space-y-2.5">
-                          <div>
-                            <div className="flex items-center justify-between gap-2">
-                              <h3 className="font-bold text-gray-900 text-base line-clamp-1 group-hover:text-blue-600">
-                                {item.title}
-                              </h3>
-                              {item.releaseYear && (
-                                <span className="text-xs text-gray-400 font-medium shrink-0">
-                                  {item.releaseYear}
-                                </span>
-                              )}
-                            </div>
-                            <p className="text-[11px] text-gray-500 mt-0.5 truncate">
-                              {item.languages?.join(', ')}
-                              {item.countryOfOrigin ? ` • ${item.countryOfOrigin}` : ''}
-                            </p>
-                          </div>
-
-                          <div className="flex flex-wrap gap-1">
-                            {item.categories?.slice(0, 3).map((cat) => (
-                              <span
-                                key={cat}
-                                className="text-[11px] font-medium bg-amber-50 text-amber-800 px-2 py-0.5 rounded-full"
-                              >
-                                {cat}
-                              </span>
-                            ))}
-                            {item.tags?.slice(0, 3).map((t) => (
-                              <span
-                                key={t}
-                                className="text-[11px] bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded"
-                              >
-                                #{t}
-                              </span>
-                            ))}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="px-4 py-3 border-t border-gray-100 flex items-center justify-between text-xs text-gray-500">
-                        <span>
-                          {item.reviews?.length || 0}{' '}
-                          {item.reviews?.length === 1 ? 'review' : 'reviews'}
-                        </span>
-                        <span className="text-blue-600 font-semibold group-hover:translate-x-0.5 transition">
-                          View Details →
-                        </span>
-                      </div>
-                    </article>
-                  ))}
-                </div>
-
-                {totalPages > 1 && (
-                  <div className="flex items-center justify-center gap-3 pt-4">
-                    <button
-                      type="button"
-                      disabled={page <= 1}
-                      onClick={() => setPage((p) => Math.max(1, p - 1))}
-                      className="px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-white border border-gray-300 text-gray-700 hover:bg-gray-50 disabled:opacity-40"
-                    >
-                      ← Previous
-                    </button>
-                    <span className="text-xs sm:text-sm font-medium text-gray-600">
-                      Page <strong>{page}</strong> of <strong>{totalPages}</strong> ({totalItems}{' '}
-                      titles)
+                {/* Active filters summary */}
+                {hasAnyFilter && (
+                  <div className="nb-divider pt-3 flex flex-wrap items-center gap-2">
+                    <span className="nb-muted text-xs mr-1">
+                      <strong className="nb-text">{totalItems}</strong> matching {totalItems === 1 ? 'title' : 'titles'}
                     </span>
-                    <button
-                      type="button"
-                      disabled={page >= totalPages}
-                      onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                      className="px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-white border border-gray-300 text-gray-700 hover:bg-gray-50 disabled:opacity-40"
-                    >
-                      Next →
+                    {activeChips.map((c) => (
+                      <button key={c.key} type="button" onClick={c.clear} className="nb-chip is-active !py-0.5" aria-label={`Remove filter ${c.label}`}>
+                        {c.label}
+                        <Icon name="x" size={12} />
+                      </button>
+                    ))}
+                    <button type="button" onClick={resetAllFilters} className="nb-accent-text text-xs font-semibold hover:underline ml-auto">
+                      Reset all
                     </button>
                   </div>
                 )}
-              </>
-            )}
-          </>
-        )}
-      </main>
+              </section>
 
-      {/* Fixed Floating Bottom Pill Navbar (Explore / + Add / My Lists) */}
-      <BottomPillNav
-        activeTab={addModalOpen ? 'add' : pageView}
-        onSelect={handleBottomNav}
-      />
+              {/* ---------- MAIN PAGINATED GRID ---------- */}
+              <div ref={gridTopRef} className="scroll-mt-28" />
+              {loading ? (
+                <SkeletonGrid />
+              ) : items.length === 0 ? (
+                <EmptyState
+                  title="No titles match your current filters"
+                  hint={
+                    <>
+                      Try resetting filters, or tap <strong>+ Add</strong> to contribute this title to NextBomma.
+                    </>
+                  }
+                />
+              ) : (
+                <>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4">
+                    {items.map((item, i) => (
+                      <MediaCard
+                        key={item._id}
+                        index={i}
+                        item={item}
+                        rating={item.averageRating > 0 ? item.averageRating.toFixed(1) : 'New'}
+                        sub={`${item.languages?.[0] ?? ''}${item.releaseYear ? ` • ${item.releaseYear}` : ''}`}
+                        chips={[
+                          ...(item.categories?.slice(0, 1).map((c) => ({ label: c, kind: 'cat' as const })) || []),
+                          ...(item.tags?.slice(0, 1).map((t) => ({ label: t, kind: 'tag' as const })) || []),
+                        ]}
+                        onClick={() => setSelectedMediaId(item._id)}
+                        footerLeft={
+                          <span className="nb-faint">
+                            {item.reviews?.length || 0} {item.reviews?.length === 1 ? 'review' : 'reviews'}
+                          </span>
+                        }
+                        footerRight={<span className="nb-accent-text font-semibold">Details →</span>}
+                      />
+                    ))}
+                  </div>
+
+                  {totalPages > 1 && (
+                    <div className="flex items-center justify-center gap-3 pt-4">
+                      <button type="button" disabled={page <= 1} onClick={() => goPage(Math.max(1, page - 1))} className="nb-btn nb-btn-ghost">
+                        ← Previous
+                      </button>
+                      <span className="nb-muted text-xs sm:text-sm font-medium text-center">
+                        Page <strong className="nb-text">{page}</strong> of <strong className="nb-text">{totalPages}</strong>
+                        <span className="hidden sm:inline"> ({totalItems} titles)</span>
+                      </span>
+                      <button
+                        type="button"
+                        disabled={page >= totalPages}
+                        onClick={() => goPage(Math.min(totalPages, page + 1))}
+                        className="nb-btn nb-btn-primary"
+                      >
+                        Next →
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
+            </>
+          )}
+        </main>
+
+        {/* Fixed Floating Bottom Pill Navbar (Explore / + Add / My Lists) */}
+        <BottomPillNav
+          activeTab={addModalOpen ? 'add' : pageView === 'lists' ? 'lists' : 'explore'}
+          onSelect={handleBottomNav}
+        />
+      </div>
     </div>
   );
 }
