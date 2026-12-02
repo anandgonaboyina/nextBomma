@@ -8,6 +8,7 @@ const Otp = require('../models/Otp');
 const sendOtpEmail = require('../utils/sendEmail');
 const protect = require('../middleware/authMiddleware');
 const Media = require('../models/Media');
+const sendEmail = require('../utils/sendEmail');
 const mongoose = require("mongoose")
 const {
   upload,
@@ -231,10 +232,13 @@ router.post('/login', async (req, res) => {
   }
 });
 
-router.post('/send-otp', async (req, res) => {
+// 1. POST /api/users/otp/send
+router.post('/otp/send', async (req, res) => {
   try {
     const email = req.body.email?.toLowerCase().trim();
-    if (!email) return res.status(400).json({ message: 'Email is required' });
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ message: 'Please enter a valid email address.' });
+    }
 
     const otp = crypto.randomInt(100000, 999999).toString();
     const otpHash = await bcrypt.hash(otp, 10);
@@ -244,26 +248,31 @@ router.post('/send-otp', async (req, res) => {
 
     await sendOtpEmail(email, otp);
 
-    res.status(200).json({ message: 'OTP sent to your email' });
+    return res.status(200).json({ message: 'OTP sent to your email.' });
   } catch (err) {
-    console.error('Login Send OTP Error:', err);
-    res.status(500).json({ message: 'Failed to send OTP email' });
+    console.error('OTP Send Error:', err);
+    return res.status(500).json({ message: err.message || 'Failed to send OTP email.' });
   }
 });
 
-router.post('/verify-otp', async (req, res) => {
+// 2. POST /api/users/otp/verify
+router.post('/otp/verify', async (req, res) => {
   try {
     const email = req.body.email?.toLowerCase().trim();
-    const { otp } = req.body;
+    const otp = String(req.body.otp || '').trim();
+
+    if (!email || !otp) {
+      return res.status(400).json({ message: 'Email and OTP are required.' });
+    }
 
     const record = await Otp.findOne({ email });
     if (!record) {
-      return res.status(400).json({ message: 'OTP expired or not found' });
+      return res.status(400).json({ message: 'OTP expired or not found.' });
     }
 
-    const isValid = await bcrypt.compare(String(otp).trim(), record.otpHash);
+    const isValid = await bcrypt.compare(otp, record.otpHash);
     if (!isValid) {
-      return res.status(400).json({ message: 'Invalid OTP' });
+      return res.status(400).json({ message: 'Invalid OTP.' });
     }
 
     await Otp.deleteMany({ email });
@@ -278,11 +287,13 @@ router.post('/verify-otp', async (req, res) => {
           username: existingUser.username,
           email: existingUser.email,
           role: existingUser.role,
+          avatar: existingUser.avatar,
+          preferences: existingUser.preferences,
         },
       });
     }
 
-    const setupToken = jwt.sign(
+    const verificationToken = jwt.sign(
       { email, purpose: 'otp_setup' },
       process.env.JWT_SECRET,
       { expiresIn: '15m' }
@@ -291,151 +302,60 @@ router.post('/verify-otp', async (req, res) => {
     return res.status(200).json({
       needsSetup: true,
       email,
-      setupToken,
+      verificationToken,
     });
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    console.error('OTP Verify Error:', err);
+    return res.status(500).json({ message: err.message || 'Failed to verify OTP.' });
   }
 });
 
-router.post('/otp/send', async (req, res) => {
-  try {
-    const email = String(req.body.email || '').toLowerCase().trim();
-    const purpose = req.body.purpose || 'register'; // 'register' | 'login' | 'reset'
-
-    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      return res.status(400).json({ message: 'Please enter a valid email address.' });
-    }
-
-    const existingUser = await User.findOne({ email });
-    if (purpose === 'register' && existingUser) {
-      return res.status(400).json({ message: 'An account with this email already exists. Please sign in.' });
-    }
-    if ((purpose === 'login' || purpose === 'reset') && !existingUser) {
-      return res.status(404).json({ message: 'No account found with this email address.' });
-    }
-
-    const otpCode = String(crypto.randomInt(100000, 999999));
-    const otpHash = crypto.createHash('sha256').update(otpCode).digest('hex');
-
-    await Otp.deleteMany({ email, purpose });
-    await Otp.create({
-      email,
-      otpHash,
-      purpose,
-      expiresAt: new Date(Date.now() + 10 * 60 * 1000), // 10 minutes
-    });
-
-    await sendEmail({
-      to: email,
-      subject: `NextBomma Verification Code: ${otpCode}`,
-      text: `Your NextBomma verification code is ${otpCode}. It expires in 10 minutes.`,
-      html: `
-        <div style="font-family:sans-serif;max-width:460px;margin:auto;padding:24px;border:1px solid #27272a;border-radius:12px;background:#09090b;color:#fafafa;">
-          <h2 style="margin:0 0 12px;color:#f43f5e;">NextBomma Verification</h2>
-          <p style="color:#a1a1aa;font-size:14px;">Use the 6-digit code below to verify your email address. This code expires in 10 minutes.</p>
-          <div style="margin:20px 0;padding:14px;text-align:center;font-size:28px;font-weight:700;letter-spacing:6px;background:#18181b;border-radius:8px;color:#ffffff;">
-            ${otpCode}
-          </div>
-          <p style="color:#71717a;font-size:12px;margin:0;">If you didn't request this code, you can safely ignore this email.</p>
-        </div>
-      `,
-    });
-
-    return res.json({ message: 'Verification code sent to your email.' });
-  } catch (err) {
-    console.error('OTP send error:', err);
-    return res.status(500).json({ message: err.message || 'Failed to send verification code.' });
-  }
-});
-
-router.post('/otp/verify', async (req, res) => {
-  try {
-    const email = String(req.body.email || '').toLowerCase().trim();
-    const otp = String(req.body.otp || '').trim();
-    const purpose = req.body.purpose || 'register';
-
-    if (!email || !otp) {
-      return res.status(400).json({ message: 'Email and verification code are required.' });
-    }
-
-    const otpHash = crypto.createHash('sha256').update(otp).digest('hex');
-    const record = await Otp.findOne({
-      email,
-      otpHash,
-      purpose,
-      expiresAt: { $gt: new Date() },
-    });
-
-    if (!record) {
-      return res.status(400).json({ message: 'Invalid or expired verification code.' });
-    }
-
-    // For passwordless OTP login, issue JWT directly and consume the OTP
-    if (purpose === 'login') {
-      const user = await User.findOne({ email });
-      if (!user) {
-        return res.status(404).json({ message: 'User account not found.' });
-      }
-      await Otp.deleteMany({ email, purpose });
-
-      const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET, { expiresIn: '30d' });
-      return res.json({
-        verified: true,
-        token,
-        user: {
-          _id: user._id,
-          username: user.username,
-          email: user.email,
-          role: user.role,
-          avatar: user.avatar,
-          preferences: user.preferences,
-        },
-      });
-    }
-
-    // For 'register' or 'reset', keep OTP valid briefly for the final submit step or confirm verification
-    return res.json({ verified: true, message: 'Email verified successfully.' });
-  } catch (err) {
-    console.error('OTP verify error:', err);
-    return res.status(500).json({ message: 'Failed to verify code.' });
-  }
-});
-
+// 3. POST /api/users/otp/complete 
 router.post('/otp/complete', async (req, res) => {
   try {
-    const { setupToken, password } = req.body;
-    const username = req.body.username?.trim();
-
-    const decoded = jwt.verify(setupToken, process.env.JWT_SECRET);
-    if (decoded.purpose !== 'otp_setup' && decoded.purpose !== 'register_setup') {
-      return res.status(401).json({ message: 'Invalid setup token' });
+    const { verificationToken, username, password } = req.body;
+    if (!verificationToken || !username || !password) {
+      return res.status(400).json({ message: 'All fields are required.' });
     }
 
-    const email = decoded.email;
-    const existingUser = await User.findOne({
-      $or: [
-        { email },
-        { username: { $regex: new RegExp(`^${escapeRegex(username)}$`, 'i') } },
-      ],
+    const decoded = jwt.verify(verificationToken, process.env.JWT_SECRET);
+    if (decoded.purpose !== 'otp_setup' || !decoded.email) {
+      return res.status(400).json({ message: 'Invalid or expired verification token.' });
+    }
+
+    const cleanUsername = username.trim();
+    const existingUsername = await User.findOne({
+      username: new RegExp(`^${cleanUsername.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'),
     });
-    if (existingUser) {
-      return res.status(400).json({ message: 'Email or username already taken' });
+    if (existingUsername) {
+      return res.status(400).json({ message: 'Username is already taken.' });
     }
 
-    const user = await User.create({ username, email, password });
+    const existingEmail = await User.findOne({ email: decoded.email });
+    if (existingEmail) {
+      return res.status(400).json({ message: 'Email is already registered.' });
+    }
 
-    res.status(201).json({
+    const user = await User.create({
+      username: cleanUsername,
+      email: decoded.email,
+      password, // hashed automatically by User pre-save hook
+    });
+
+    return res.status(201).json({
       token: generateToken(user._id),
       user: {
         id: user._id,
         username: user.username,
         email: user.email,
         role: user.role,
+        avatar: user.avatar,
+        preferences: user.preferences,
       },
     });
   } catch (err) {
-    res.status(400).json({ message: err.message });
+    console.error('OTP Complete Error:', err);
+    return res.status(500).json({ message: err.message || 'Registration failed.' });
   }
 });
 
